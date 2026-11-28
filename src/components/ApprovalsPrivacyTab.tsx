@@ -5,6 +5,7 @@ import { apiFetch } from "../lib/api";
 import { sectionReveal } from "../lib/motionSystem";
 import { EmptyStateCard } from "./VisualAsset";
 import { BankPreferencesPanel } from "./BankPreferencesPanel";
+import { GeminiSettingsPanel } from "./GeminiSettingsPanel";
 import { EmergencyCallButton } from "./EmergencyBankCallModal";
 import { ProfilePictureInput } from "./ProfilePictureInput";
 import { useEmergencyCall } from "../context/EmergencyCallContext";
@@ -663,6 +664,9 @@ export const ApprovalsPrivacyTab: React.FC<ApprovalsPrivacyTabProps> = ({
 
           {/* Saved Banks & Emergency Helpline Preferences */}
           <BankPreferencesPanel state={state} lang={lang} onRefresh={onRefresh} />
+
+          {/* Google Gemini AI & Model Settings */}
+          <GeminiSettingsPanel lang={lang} onConfigChange={onRefresh} />
 
           {/* Family Safe Word */}
           {isParent && (

@@ -3,11 +3,15 @@ import assert from "node:assert/strict";
 import {
   buildGuardianContextBlock,
   chatWithGemini,
+  DEFAULT_GEMINI_MODEL,
   detectVoiceNavigationIntent,
+  FALLBACK_MODELS,
+  getActiveGeminiModel,
   GeminiServiceError,
   guardianSafetyAdvisorChat,
   mapGeminiError,
   normalizeVoiceLang,
+  testGeminiConnection,
   transcribeAudioWithGemini,
   voiceAssist,
 } from "./ai.ts";
@@ -185,4 +189,15 @@ test("7. voiceAssist and chatWithGemini fall back cleanly to Guardian Safety Adv
     provider: "gemini",
   });
   assert.ok(chatRes.text.length > 0);
+});
+
+test("8. Gemini model defaults to active 2.5/2.0 series with reliable fallbacks and test ping", async () => {
+  assert.equal(DEFAULT_GEMINI_MODEL, "gemini-2.5-flash");
+  assert.ok(FALLBACK_MODELS.includes("gemini-2.5-flash"));
+  assert.ok(FALLBACK_MODELS.includes("gemini-2.0-flash"));
+  assert.ok(getActiveGeminiModel().startsWith("gemini-"));
+
+  const testPing = await testGeminiConnection("");
+  assert.equal(testPing.ok, false);
+  assert.equal(testPing.code, "GEMINI_KEY_MISSING");
 });

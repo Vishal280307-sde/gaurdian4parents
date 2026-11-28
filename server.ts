@@ -4,7 +4,7 @@ import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { db, DbNotConfiguredError, getDbMode, initDb } from "./server/db.ts";
+import { db, DbNotConfiguredError, getDbMode, initDb, setSystemSetting } from "./server/db.ts";
 import {
   attachAuth,
   checkRateLimit,
@@ -34,14 +34,23 @@ import {
   explainRiskLocally,
   explainRiskWithGemini,
   extractScreenshotTextWithGemini,
+  FALLBACK_MODELS,
+  getActiveGeminiModel,
+  getActiveTranscribeModel,
+  getGeminiApiKey,
+  getMaskedApiKey,
   GEMINI_TEXT_MODEL,
   GEMINI_TRANSCRIBE_MODEL,
   guardianSafetyAdvisorChat,
+  initAiConfig,
   isGeminiConfigured,
   LOCAL_NAV_CONFIRM,
   mapGeminiError,
   normalizeVoiceLang,
   redactSensitive,
+  setRuntimeGeminiApiKey,
+  setRuntimeGeminiModel,
+  testGeminiConnection,
   transcribeAudioWithGemini,
   voiceAssist,
 } from "./server/ai.ts";
@@ -153,6 +162,7 @@ export async function ensureServerReady(): Promise<void> {
       await initDb();
       await seedInitialDemoUsersIfEmpty();
       await seedDefaultBankDirectoryIfEmpty();
+      await initAiConfig();
       readyInitialized = true;
     })().catch((err) => {
       readyPromise = null;
@@ -3216,10 +3226,71 @@ export function createApp() {
   app.get("/api/ai/health", (_req, res) => {
     res.json({
       geminiConfigured: isGeminiConfigured(),
-      textModel: GEMINI_TEXT_MODEL,
-      transcribeModel: GEMINI_TRANSCRIBE_MODEL,
+      textModel: getActiveGeminiModel(),
+      transcribeModel: getActiveTranscribeModel(),
+      maskedKey: getMaskedApiKey(),
+      hasKey: Boolean(getGeminiApiKey()),
+      fallbackModels: FALLBACK_MODELS,
     });
   });
+
+  app.get(
+    "/api/ai/config",
+    requireAuth,
+    asyncHandler(async (_req, res) => {
+      res.json({
+        geminiConfigured: isGeminiConfigured(),
+        textModel: getActiveGeminiModel(),
+        transcribeModel: getActiveTranscribeModel(),
+        maskedKey: getMaskedApiKey(),
+        hasKey: Boolean(getGeminiApiKey()),
+        fallbackModels: FALLBACK_MODELS,
+      });
+    })
+  );
+
+  app.post(
+    "/api/ai/config",
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const apiKey = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : undefined;
+      const model = typeof req.body?.model === "string" ? req.body.model.trim() : undefined;
+
+      if (apiKey !== undefined) {
+        if (apiKey) {
+          setRuntimeGeminiApiKey(apiKey);
+          await setSystemSetting("gemini_api_key", apiKey);
+        } else {
+          setRuntimeGeminiApiKey(null);
+          await setSystemSetting("gemini_api_key", "");
+        }
+      }
+
+      if (model !== undefined && model) {
+        setRuntimeGeminiModel(model);
+        await setSystemSetting("gemini_model", model);
+      }
+
+      await writeAudit(req.authUser!.id, "Updated Gemini AI configuration");
+      res.json({
+        ok: true,
+        geminiConfigured: isGeminiConfigured(),
+        textModel: getActiveGeminiModel(),
+        transcribeModel: getActiveTranscribeModel(),
+        maskedKey: getMaskedApiKey(),
+        hasKey: Boolean(getGeminiApiKey()),
+      });
+    })
+  );
+
+  app.post(
+    "/api/ai/test",
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const result = await testGeminiConnection(req.body?.apiKey, req.body?.model);
+      res.json(result);
+    })
+  );
 
   app.post(
     "/api/ai/explain",

@@ -990,8 +990,8 @@ export const GuardianVoiceModal: React.FC<GuardianVoiceModalProps> = ({
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{voiceError}</span>
             </div>
-            {aiProvider === "gemini" && (
-              <div className="flex flex-wrap gap-2 pl-6">
+            <div className="flex flex-wrap items-center gap-2 pl-6 pt-1">
+              {aiProvider === "gemini" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1004,10 +1004,29 @@ export const GuardianVoiceModal: React.FC<GuardianVoiceModalProps> = ({
                   }}
                   className="px-2.5 py-1 rounded-lg bg-[#0B2825] border border-[#43C6A5]/45 text-[#43C6A5] text-[11px] font-semibold cursor-pointer hover:bg-[#0B2825]/80"
                 >
-                  {uiLang === "hi" ? "गार्जियन सलाहकार से पूछें" : "Try Guardian Advisor"}
+                  {uiLang === "hi" ? "गार्जियन सलाहकार से पूछें (ऑफ़लाइन)" : "Try Guardian Advisor (Offline)"}
                 </button>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllCapture("ready");
+                  stopSpeaking();
+                  onClose();
+                  onNavigateTarget("approvals");
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#10243A] border border-[#C6A15B]/40 text-[#E6C98A] text-[11px] font-semibold cursor-pointer hover:bg-[#10243A]/80"
+              >
+                {uiLang === "hi" ? "Gemini सेटिंग्स खोलें" : "Configure Gemini in Settings"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVoiceError(null)}
+                className="px-2 py-1 text-[11px] text-[#AEBBC9] hover:text-[#F4F0E6] cursor-pointer"
+              >
+                {uiLang === "hi" ? "हटाएं" : "Dismiss"}
+              </button>
+            </div>
           </div>
         )}
 

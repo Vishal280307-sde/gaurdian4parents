@@ -599,6 +599,12 @@ export async function initDb(): Promise<void> {
       assessment_json TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
 
   const bankCols = s.prepare("PRAGMA table_info(epp_bank_directory)").all() as { name: string }[];
@@ -623,4 +629,20 @@ export async function initDb(): Promise<void> {
   if (!existingUserColNames.has("profile_picture")) {
     s.exec("ALTER TABLE users ADD COLUMN profile_picture TEXT;");
   }
+}
+
+export async function getSystemSetting(key: string): Promise<string | null> {
+  const row = (await db.prepare("SELECT value FROM system_settings WHERE key = ?").get(key)) as
+    | { value: string }
+    | undefined;
+  return row ? row.value : null;
+}
+
+export async function setSystemSetting(key: string, value: string): Promise<void> {
+  const now = Date.now();
+  await db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(key, value, now);
 }

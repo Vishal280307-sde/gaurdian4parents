@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
+import { getSystemSetting } from "./db.ts";
 
 export type AiProviderId = "gemini" | "guardian";
 export type VoiceLangCode =
@@ -49,17 +50,74 @@ export class GeminiServiceError extends Error {
   }
 }
 
-export const GEMINI_TEXT_MODEL = process.env.GEMINI_MODEL || "gemini-1.5-flash";
-export const GEMINI_TRANSCRIBE_MODEL =
-  process.env.GEMINI_TRANSCRIBE_MODEL || process.env.GEMINI_MODEL || "gemini-1.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_TRANSCRIBE_MODEL = "gemini-2.5-flash";
 
 export const FALLBACK_MODELS = [
-  "gemini-1.5-flash",
+  "gemini-2.5-flash",
   "gemini-2.0-flash",
-  "gemini-1.5-flash-8b",
+  "gemini-2.5-flash-lite",
   "gemini-2.0-flash-lite",
+  "gemini-2.5-pro",
+  "gemini-1.5-flash",
   "gemini-1.5-pro",
 ];
+
+let runtimeGeminiApiKey: string | null = null;
+let runtimeGeminiModel: string | null = null;
+
+export function setRuntimeGeminiApiKey(key: string | null) {
+  runtimeGeminiApiKey = key ? key.trim() : null;
+}
+
+export function setRuntimeGeminiModel(model: string | null) {
+  runtimeGeminiModel = model ? model.trim() : null;
+}
+
+export function getGeminiApiKey(): string {
+  return (runtimeGeminiApiKey || process.env.GEMINI_API_KEY || "").trim();
+}
+
+export function getMaskedApiKey(): string {
+  const key = getGeminiApiKey();
+  if (!key) return "";
+  if (key.length <= 8) return "••••••••";
+  return `${key.slice(0, 6)}••••${key.slice(-4)}`;
+}
+
+export function getActiveGeminiModel(): string {
+  const custom = runtimeGeminiModel || process.env.GEMINI_MODEL;
+  if (custom && custom.trim()) {
+    return custom.trim().replace(/^models\//, "");
+  }
+  return DEFAULT_GEMINI_MODEL;
+}
+
+export function getActiveTranscribeModel(): string {
+  const custom = process.env.GEMINI_TRANSCRIBE_MODEL || runtimeGeminiModel || process.env.GEMINI_MODEL;
+  if (custom && custom.trim()) {
+    return custom.trim().replace(/^models\//, "");
+  }
+  return DEFAULT_TRANSCRIBE_MODEL;
+}
+
+export const GEMINI_TEXT_MODEL = DEFAULT_GEMINI_MODEL;
+export const GEMINI_TRANSCRIBE_MODEL = DEFAULT_TRANSCRIBE_MODEL;
+
+export async function initAiConfig(): Promise<void> {
+  try {
+    const dbKey = await getSystemSetting("gemini_api_key");
+    if (dbKey && dbKey.trim() && !process.env.GEMINI_API_KEY) {
+      setRuntimeGeminiApiKey(dbKey.trim());
+    }
+    const dbModel = await getSystemSetting("gemini_model");
+    if (dbModel && dbModel.trim() && !process.env.GEMINI_MODEL) {
+      setRuntimeGeminiModel(dbModel.trim());
+    }
+  } catch (err) {
+    console.warn("[initAiConfig] Could not load saved Gemini configuration:", err);
+  }
+}
 
 const LANGUAGE_INSTRUCTIONS: Record<VoiceLangCode, string> = {
   en: "simple, clear, reassuring English suitable for parents and elderly users",
@@ -115,20 +173,58 @@ export function normalizeVoiceLang(lang?: string, textHint?: string): VoiceLangC
 }
 
 export function isGeminiConfigured(): boolean {
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const apiKey = getGeminiApiKey();
   return Boolean(apiKey && apiKey !== "MY_GEMINI_API_KEY" && apiKey !== "REPLACE_WITH_YOUR_KEY");
 }
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const apiKey = getGeminiApiKey();
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY" || apiKey === "REPLACE_WITH_YOUR_KEY") {
     throw new GeminiServiceError(
-      "Gemini API key is not configured in Settings > Secrets. Switch to Guardian Advisor or configure GEMINI_API_KEY on the server.",
+      "Gemini API key is not configured. Please configure your GEMINI_API_KEY in Approvals & Settings or via environment variables.",
       503,
       "GEMINI_KEY_MISSING"
     );
   }
   return new GoogleGenAI({ apiKey });
+}
+
+export async function testGeminiConnection(
+  explicitKey?: string,
+  explicitModel?: string
+): Promise<{ ok: boolean; message: string; model?: string; latencyMs?: number; code?: string }> {
+  const key = (explicitKey || getGeminiApiKey()).trim();
+  if (!key) {
+    return {
+      ok: false,
+      message: "No Gemini API key provided. Please enter a valid API key from Google AI Studio.",
+      code: "GEMINI_KEY_MISSING",
+    };
+  }
+  const testAi = new GoogleGenAI({ apiKey: key });
+  const modelToTest = (explicitModel || getActiveGeminiModel()).replace(/^models\//, "").trim();
+  const startTime = Date.now();
+  try {
+    const res = await testAi.models.generateContent({
+      model: modelToTest,
+      contents: "Reply with the exact word: OK",
+    });
+    const latencyMs = Date.now() - startTime;
+    const txt = (res.text || "").trim();
+    return {
+      ok: true,
+      message: `Gemini connected successfully (${modelToTest}) in ${latencyMs}ms! Received: ${txt || "OK"}`,
+      model: modelToTest,
+      latencyMs,
+    };
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    return {
+      ok: false,
+      message: mapped.message,
+      code: mapped.code,
+    };
+  }
 }
 
 function extractRawStatusAndMessage(err: unknown): { status?: number; message: string } {
@@ -158,7 +254,7 @@ export function mapGeminiError(err: unknown): GeminiServiceError {
 
   if (lower.includes("not configured") || lower.includes("api_key_invalid") || lower.includes("api key not valid")) {
     return new GeminiServiceError(
-      "Gemini API key is missing or invalid on the server. Please verify GEMINI_API_KEY in Settings > Secrets.",
+      "Gemini API key is missing or invalid. Please verify the Gemini API key in Approvals & Settings.",
       503,
       "GEMINI_AUTH_ERROR"
     );
@@ -170,9 +266,16 @@ export function mapGeminiError(err: unknown): GeminiServiceError {
       "GEMINI_AUTH_ERROR"
     );
   }
-  if (status === 404 || (lower.includes("model") && (lower.includes("not found") || lower.includes("unsupported")))) {
+  if (
+    status === 404 ||
+    (lower.includes("model") &&
+      (lower.includes("not found") ||
+        lower.includes("unsupported") ||
+        lower.includes("is not found") ||
+        lower.includes("unavailable")))
+  ) {
     return new GeminiServiceError(
-      "Gemini AI service is temporarily unavailable. Switched to Guardian Advisor.",
+      "The requested Gemini model version is currently unavailable or deprecated. Switched to active Gemini model / Guardian Advisor.",
       503,
       "GEMINI_MODEL_UNAVAILABLE"
     );
@@ -232,7 +335,12 @@ async function withGeminiTimeoutAndRetry<T>(
     } catch (err) {
       lastErr = err;
       const mapped = mapGeminiError(err);
-      const retryable = mapped.statusCode === 503 && attempt < maxRetries;
+      // Fast fallback: if model is deprecated or not found (404 / GEMINI_MODEL_UNAVAILABLE), do NOT waste retries
+      const retryable =
+        mapped.statusCode === 503 &&
+        mapped.code !== "GEMINI_MODEL_UNAVAILABLE" &&
+        mapped.code !== "GEMINI_KEY_MISSING" &&
+        attempt < maxRetries;
       if (!retryable) {
         throw mapped;
       }
@@ -248,8 +356,8 @@ export async function generateContentWithModelFallback(
   params: Parameters<GoogleGenAI["models"]["generateContent"]>[0],
   options: { timeoutMs?: number; maxRetries?: number } = {}
 ) {
-  const cleanPreferred = preferredModel ? preferredModel.replace(/^models\//, "") : "";
-  const modelsToTry = Array.from(new Set([cleanPreferred, ...FALLBACK_MODELS].filter(Boolean)));
+  const cleanPreferred = preferredModel ? preferredModel.replace(/^models\//, "").trim() : "";
+  const modelsToTry = Array.from(new Set([cleanPreferred, getActiveGeminiModel(), ...FALLBACK_MODELS].filter(Boolean)));
   let lastErr: unknown;
   for (let i = 0; i < modelsToTry.length; i += 1) {
     const candidateModel = modelsToTry[i];
@@ -654,7 +762,7 @@ export async function explainRiskWithGemini(params: {
         ? `${params.score}/100 (${params.riskLevel || params.level})`
         : `${params.level}`;
 
-    const response = await generateContentWithModelFallback(ai, GEMINI_TEXT_MODEL, {
+    const response = await generateContentWithModelFallback(ai, getActiveGeminiModel(), {
       contents: [
         `Context type: ${params.contextType}`,
         `Final deterministic suspicion score: ${scoreLine}`,
@@ -809,7 +917,7 @@ export async function chatWithGemini(params: {
       .join("\n");
     const contextBlock = buildGuardianContextBlock(params.guardianContext, params.signals);
 
-    const response = await generateContentWithModelFallback(ai, GEMINI_TEXT_MODEL, {
+    const response = await generateContentWithModelFallback(ai, getActiveGeminiModel(), {
       contents: [
         `Guardian Intelligence Context:\n${contextBlock}`,
         recentHistory ? `Recent conversation:\n${recentHistory}` : "",
@@ -904,7 +1012,7 @@ export async function voiceAssist(params: {
       .join("\n");
     const contextBlock = buildGuardianContextBlock(params.guardianContext, params.contextSignals || []);
 
-    const response = await generateContentWithModelFallback(ai, GEMINI_TEXT_MODEL, {
+    const response = await generateContentWithModelFallback(ai, getActiveGeminiModel(), {
       contents: [
         `Selected voice language: ${vLang} (${langLabel})`,
         `Guardian Intelligence Context:\n${contextBlock}`,
@@ -1053,7 +1161,7 @@ export async function transcribeAudioWithGemini(params: {
 
     const response = await generateContentWithModelFallback(
       ai,
-      GEMINI_TRANSCRIBE_MODEL,
+      getActiveTranscribeModel(),
       {
         contents: [
           {
@@ -1110,7 +1218,7 @@ export async function extractScreenshotTextWithGemini(params: {
   }
   try {
     const ai = getAiClient();
-    const response = await generateContentWithModelFallback(ai, GEMINI_TEXT_MODEL, {
+    const response = await generateContentWithModelFallback(ai, getActiveGeminiModel(), {
       contents: {
         parts: [
           {
@@ -1161,7 +1269,7 @@ export async function generateParentsAiGuidance(params: {
     const ai = getAiClient();
     const vLang = normalizeVoiceLang(params.lang);
     const langLabel = LANGUAGE_INSTRUCTIONS[vLang];
-    const response = await generateContentWithModelFallback(ai, GEMINI_TEXT_MODEL, {
+    const response = await generateContentWithModelFallback(ai, getActiveGeminiModel(), {
       contents: `Tool: ${params.toolKey}\nFamily context: ${params.contextSummary}\nRequest: ${redactSensitive(params.prompt)}`,
       config: {
         systemInstruction: `You are Parents AI, a calm family organization, caregiving, and household budgeting assistant. Reply in ${langLabel}. Be structured, warm, and concise. Never ask for bank passwords, PINs, OTPs, or card numbers.`,
