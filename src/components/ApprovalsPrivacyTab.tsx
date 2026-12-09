@@ -6,6 +6,7 @@ import { sectionReveal } from "../lib/motionSystem";
 import { EmptyStateCard } from "./VisualAsset";
 import { BankPreferencesPanel } from "./BankPreferencesPanel";
 import { GeminiSettingsPanel } from "./GeminiSettingsPanel";
+import { TrustTransparencyCenter } from "./TrustTransparencyCenter";
 import { EmergencyCallButton } from "./EmergencyBankCallModal";
 import { ProfilePictureInput } from "./ProfilePictureInput";
 import { useEmergencyCall } from "../context/EmergencyCallContext";
@@ -667,6 +668,9 @@ export const ApprovalsPrivacyTab: React.FC<ApprovalsPrivacyTabProps> = ({
 
           {/* Google Gemini AI & Model Settings */}
           <GeminiSettingsPanel lang={lang} onConfigChange={onRefresh} />
+
+          {/* Trust & Transparency Center */}
+          <TrustTransparencyCenter lang={lang} />
 
           {/* Family Safe Word */}
           {isParent && (

@@ -29,6 +29,8 @@ import { EmptyStateCard } from "./VisualAsset";
 import { RiskHistoryPanel } from "./RiskHistoryPanel";
 import { BankCrestBadge, EmergencyCallButton } from "./EmergencyBankCallModal";
 import { SwipeableCardDeck } from "./SwipeableCardDeck";
+import { IntelligenceInterventionCenter } from "./IntelligenceInterventionCenter";
+import { FamilyTrustNetworkPanel } from "./FamilyTrustNetworkPanel";
 import { useEmergencyCall } from "../context/EmergencyCallContext";
 import {
   Cybersecurity2D,
@@ -39,11 +41,20 @@ import {
   LinkedGuardians2D,
 } from "./Illustrations2D";
 import type { ScamAwarenessId } from "../data/awarenessContent";
-import type { AppStatePayload, LangCode, TabKey } from "../types/guardian";
+import type {
+  AppStatePayload,
+  ExperienceMode,
+  GuardianIntervention,
+  LangCode,
+  TabKey,
+  VoiceLangCode,
+} from "../types/guardian";
 
 interface OverviewTabProps {
   state: AppStatePayload;
   lang: LangCode;
+  voiceLang?: VoiceLangCode;
+  experienceMode?: ExperienceMode;
   onNavigate: (tab: TabKey) => void;
   onRefresh: () => Promise<void>;
   onOpenLiveQr?: () => void;
@@ -72,6 +83,8 @@ function getTimeGreeting(lang: LangCode): string {
 export const OverviewTab: React.FC<OverviewTabProps> = ({
   state,
   lang,
+  voiceLang = "en",
+  experienceMode = "standard",
   onNavigate,
   onRefresh,
   onOpenLiveQr,
@@ -81,6 +94,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const [showActivityDetails, setShowActivityDetails] = useState(false);
   const [showDetailedLogs, setShowDetailedLogs] = useState(false);
   const [togglingCallProtect, setTogglingCallProtect] = useState(false);
+  const [verifyPrefill, setVerifyPrefill] = useState<{
+    summary: string;
+    interventionId: string | null;
+    evidence: string[];
+  }>({ summary: "", interventionId: null, evidence: [] });
 
   const isParent = state.user.role === "parent";
   const savedBanks = state.userBanks || [];
@@ -1255,6 +1273,33 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             </div>
           </div>
         )}
+      </section>
+
+      {/* Guardian AI 2.0: Intelligence Center & 7-Stage Intervention System */}
+      <section className="space-y-6">
+        <IntelligenceInterventionCenter
+          lang={lang}
+          voiceLang={voiceLang}
+          experienceMode={experienceMode}
+          isParent={isParent}
+          onRefreshState={onRefresh}
+          onAskFamilyVerify={(intv: GuardianIntervention) => {
+            setVerifyPrefill({
+              summary: `${intv.title} (${intv.riskLevel}, ${intv.score}/100): ${intv.plainExplanation}`,
+              interventionId: intv.id,
+              evidence: intv.evidence,
+            });
+          }}
+        />
+
+        <FamilyTrustNetworkPanel
+          lang={lang}
+          isParent={isParent}
+          prefillSummary={verifyPrefill.summary}
+          prefillInterventionId={verifyPrefill.interventionId}
+          prefillEvidence={verifyPrefill.evidence}
+          onRefreshState={onRefresh}
+        />
       </section>
     </motion.div>
   );

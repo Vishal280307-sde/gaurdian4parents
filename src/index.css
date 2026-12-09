@@ -2,35 +2,80 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
-  :root,
+  /* Light Theme — Warm Ivory Default (Quiet Luxury x Accessible Fintech) */
+  :root {
+    --gm-bg: #FAF7F0;
+    --gm-surface: #FFFFFF;
+    --gm-surface-elevated: #F4EFE4;
+    --gm-forest: #0F3428;
+    --gm-forest-deep: #071A14;
+    --gm-gold: #9A722C;
+    --gm-champagne: #C6A15B;
+    --gm-navy: #FAF7F0;
+    --gm-royal: #FFFFFF;
+    --gm-graphite: #EFE8D8;
+    --gm-ivory: #1E2422;
+    --gm-silver: #4D5954;
+    --gm-emerald: #166B4D;
+    --gm-coral: #B8323E;
+    --gm-amber: #8E6319;
+    --gm-border: rgba(154, 114, 44, 0.28);
+
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    color-scheme: light;
+  }
+
+  /* Dark Theme — Deep Forest Green x Champagne Gold */
   .dark {
+    --gm-bg: #071A14;
+    --gm-surface: #0D2920;
+    --gm-surface-elevated: #12362A;
+    --gm-forest: #11382C;
+    --gm-forest-deep: #071A14;
     --gm-gold: #C6A15B;
     --gm-champagne: #E6C98A;
-    --gm-navy: #071525;
-    --gm-royal: #10243A;
-    --gm-graphite: #252A32;
+    --gm-navy: #071A14;
+    --gm-royal: #0D2920;
+    --gm-graphite: #1B2E27;
     --gm-ivory: #F4F0E6;
-    --gm-silver: #AEBBC9;
+    --gm-silver: #B6C7C0;
     --gm-emerald: #43C6A5;
     --gm-coral: #E87575;
     --gm-amber: #E6C98A;
+    --gm-border: rgba(198, 161, 91, 0.32);
 
-    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
     color-scheme: dark;
   }
 
   body {
-    background-color: var(--gm-navy);
+    background-color: var(--gm-bg);
     background-image:
       radial-gradient(ellipse 80% 55% at 50% -10%, rgba(198, 161, 91, 0.14), transparent 65%),
-      radial-gradient(ellipse 55% 40% at 85% 18%, rgba(16, 36, 58, 0.45), transparent 62%),
-      linear-gradient(180deg, #071525 0%, #0B1B30 55%, #10243A 100%);
+      radial-gradient(ellipse 55% 40% at 85% 18%, rgba(27, 122, 88, 0.08), transparent 62%),
+      linear-gradient(180deg, var(--gm-bg) 0%, var(--gm-surface-elevated) 100%);
     color: var(--gm-ivory);
     min-height: 100vh;
   }
 
+  .dark body {
+    background-color: #071A14;
+    background-image:
+      radial-gradient(ellipse 80% 55% at 50% -10%, rgba(198, 161, 91, 0.14), transparent 65%),
+      radial-gradient(ellipse 55% 40% at 85% 18%, rgba(27, 122, 88, 0.22), transparent 62%),
+      linear-gradient(180deg, #071A14 0%, #0A221A 55%, #0F3025 100%);
+    color: #F4F0E6;
+  }
+
   h1, h2, h3, h4, .font-display {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.015em;
+  }
+
+  .font-brand {
+    font-family: 'Montserrat', system-ui, -apple-system, sans-serif;
+    font-weight: 800;
+    letter-spacing: -0.02em;
   }
 
   code, pre, .font-mono {
@@ -38,14 +83,69 @@
   }
 
   *:focus-visible {
-    outline: 2px solid var(--gm-champagne);
+    outline: 2.5px solid var(--gm-emerald);
     outline-offset: 2px;
   }
 
   select option {
-    background-color: #10243A;
-    color: #F4F0E6;
+    background-color: var(--gm-surface);
+    color: var(--gm-ivory);
   }
+}
+
+/* Warm Ivory Light-Mode Compatibility Layer for Legacy Dark-Token Components */
+html:not(.dark) .gp-card {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(247, 242, 232, 0.94) 100%);
+  border: 1px solid rgba(154, 114, 44, 0.24);
+  box-shadow:
+    0 12px 28px -12px rgba(15, 52, 40, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  color: #1E2422;
+}
+
+html:not(.dark) .gm-glass-card,
+html:not(.dark) .as-glass-card {
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.98) 0%, rgba(244, 239, 228, 0.96) 100%);
+  border: 1px solid rgba(154, 114, 44, 0.34);
+  box-shadow:
+    0 18px 36px -14px rgba(15, 52, 40, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  color: #1E2422;
+}
+
+html:not(.dark) .gm-glass-sub,
+html:not(.dark) .as-glass-sub {
+  background: rgba(244, 239, 228, 0.85);
+  border: 1px solid rgba(154, 114, 44, 0.22);
+  color: #1E2422;
+}
+
+html:not(.dark) [class*="text-[#F4F0E6]"]:not(.gm-emergency-btn):not(.gm-forest-surface):not(.gm-forest-surface *) {
+  color: #1E2422;
+}
+html:not(.dark) [class*="text-[#AEBBC9]"]:not(.gm-forest-surface):not(.gm-forest-surface *) {
+  color: #4D5954;
+}
+html:not(.dark) [class*="text-[#E6C98A]"]:not(.gm-forest-surface):not(.gm-forest-surface *) {
+  color: #8E6319;
+}
+html:not(.dark) [class*="text-[#43C6A5]"]:not(.gm-forest-surface):not(.gm-forest-surface *) {
+  color: #156649;
+}
+html:not(.dark) [class*="text-[#E87575]"]:not(.gm-emergency-btn) {
+  color: #B8323E;
+}
+html:not(.dark) [class*="bg-[#071525]"] {
+  background-color: #F4EFE4;
+}
+html:not(.dark) [class*="bg-[#10243A]"] {
+  background-color: #FFFFFF;
+}
+html:not(.dark) [class*="bg-[#0B2825]"] {
+  background-color: #E7F5EE;
+}
+html:not(.dark) [class*="bg-[#252A32]"] {
+  background-color: #EFE8D8;
 }
 
 .tabular-nums {

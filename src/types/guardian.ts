@@ -55,8 +55,78 @@ export interface UnifiedChatMessage {
   timestamp: number;
   isError?: boolean;
 }
-export type ThemeMode = "light" | "dark";
+export type ThemeMode = "light" | "dark" | "system";
+export type ExperienceMode = "simple" | "standard" | "advanced";
 export type FontSizeScale = "sm" | "base" | "lg" | "xl";
+
+export type InterventionStage =
+  | "detect"
+  | "assess"
+  | "explain"
+  | "warn"
+  | "guide"
+  | "escalate"
+  | "follow_up";
+
+export type InterventionStatus =
+  | "open"
+  | "in_progress"
+  | "escalated"
+  | "resolved"
+  | "dismissed";
+
+export type InterventionAcknowledgement =
+  | "unacknowledged"
+  | "acknowledged"
+  | "helped_verify"
+  | "escalated";
+
+export interface GuardianIntervention {
+  id: string;
+  userId: string;
+  source:
+    | "qr_intelligence"
+    | "sms_analysis"
+    | "phone_fraud"
+    | "link_inspection"
+    | "payment_signal"
+    | "correlated_intelligence";
+  title: string;
+  titleHi: string;
+  evidence: string[];
+  score: number;
+  riskLevel: UnifiedRiskLevel;
+  verificationStatus: TransparencyStatus;
+  stage: InterventionStage;
+  status: InterventionStatus;
+  acknowledgement: InterventionAcknowledgement;
+  plainExplanation: string;
+  plainExplanationHi: string;
+  recommendedAction: string;
+  recommendedActionHi: string;
+  disclaimer: string;
+  createdAt: number;
+  updatedAt: number;
+  acknowledgedAt?: number | null;
+  resolvedAt?: number | null;
+}
+
+export interface FamilyAssistanceRequest {
+  id: string;
+  parentUserId: string;
+  parentName?: string;
+  interventionId?: string | null;
+  category: string;
+  summary: string;
+  evidence: string[];
+  urgency: "normal" | "high" | "emergency";
+  status: "pending" | "responded" | "resolved";
+  guardianResponse?: "safe_to_proceed" | "do_not_proceed" | "call_me_now" | null;
+  guardianNote?: string | null;
+  respondedByName?: string | null;
+  createdAt: number;
+  respondedAt?: number | null;
+}
 export type TransparencyStatus =
   | "HIGH RISK"
   | "CAUTION"

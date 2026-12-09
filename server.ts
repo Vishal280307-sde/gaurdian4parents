@@ -56,6 +56,12 @@ import {
 } from "./server/ai.ts";
 import { runFullQrIntelligencePipeline } from "./server/qrIntelligence.ts";
 import {
+  correlateUserSecuritySignals,
+  createIntervention,
+  listInterventionsForUser,
+  updateInterventionLifecycle,
+} from "./server/interventionEngine.ts";
+import {
   applyUserCallDecision,
   cleanupCallWatcherRetention,
   endActiveCallEvent,
@@ -3510,6 +3516,334 @@ export function createApp() {
         ? err.message
         : "Internal server error.";
     res.status(status).json({ error: errorMessage });
+  });
+
+  // =========================================================================
+  // Guardian AI 2.0 — Intelligence Center, 7-Stage Interventions & Family Trust
+  // =========================================================================
+  app.get("/api/interventions", requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const requestedParentId =
+      typeof req.query.parentUserId === "string" ? req.query.parentUserId.trim() : "";
+
+    let targetUserId = user.id;
+    if (requestedParentId && requestedParentId !== user.id) {
+      const link = await db
+        .prepare(
+          `SELECT id FROM guardian_links
+           WHERE parent_user_id = ? AND guardian_user_id = ? AND status = 'active' AND can_view_alerts = 1`
+        )
+        .get(requestedParentId, user.id);
+      if (!link) {
+        res.status(403).json({ error: "Not authorized to view this family member's interventions." });
+        return;
+      }
+      targetUserId = requestedParentId;
+    }
+
+    const interventions = await listInterventionsForUser(targetUserId);
+    res.json({ interventions });
+  });
+
+  app.post("/api/interventions/correlate", requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const result = await correlateUserSecuritySignals(user.id);
+    if (result.createdIntervention) {
+      await writeAudit(
+        user.id,
+        `Intervention correlated (${result.createdIntervention.riskLevel}, score ${result.createdIntervention.score})`
+      );
+    }
+    res.json(result);
+  });
+
+  app.post("/api/interventions/:id/action", requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const action = req.body?.action;
+    if (
+      action !== "acknowledge" &&
+      action !== "escalate" &&
+      action !== "resolve" &&
+      action !== "dismiss"
+    ) {
+      res.status(400).json({ error: "Invalid intervention action." });
+      return;
+    }
+
+    const updated = await updateInterventionLifecycle({
+      interventionId: req.params.id,
+      actorUserId: user.id,
+      action,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: "Intervention not found or unauthorized." });
+      return;
+    }
+
+    if (action === "escalate") {
+      const links = (await db
+        .prepare(
+          `SELECT guardian_user_id FROM guardian_links
+           WHERE parent_user_id = ? AND status = 'active' AND can_view_alerts = 1 AND guardian_user_id IS NOT NULL`
+        )
+        .all(updated.userId)) as { guardian_user_id: string }[];
+      const now = Date.now();
+      for (const link of links) {
+        await db
+          .prepare(
+            `INSERT INTO notifications (id, user_id, title, body, severity, created_at)
+             VALUES (?, ?, ?, ?, 'high', ?)`
+          )
+          .run(
+            generateId("ntf"),
+            link.guardian_user_id,
+            `Family Escalation: ${updated.title}`,
+            `${user.name} escalated a ${updated.riskLevel} risk alert (${updated.score}/100): ${updated.plainExplanation.slice(0, 140)}`,
+            now
+          );
+      }
+    }
+
+    await writeAudit(user.id, `Intervention ${updated.id} action: ${action}`);
+    res.json({ intervention: updated });
+  });
+
+  app.get("/api/family/trust-network", requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const isParent = user.role === "parent";
+
+    const connections = isParent
+      ? await db
+          .prepare(
+            `SELECT gl.id, gl.invite_code, gl.status, gl.can_view_alerts, gl.can_approve_payments,
+                    gl.created_at, gl.accepted_at, u.id AS member_id, u.name AS member_name, u.username AS member_username
+             FROM guardian_links gl
+             LEFT JOIN users u ON u.id = gl.guardian_user_id
+             WHERE gl.parent_user_id = ?
+             ORDER BY gl.created_at DESC`
+          )
+          .all(user.id)
+      : await db
+          .prepare(
+            `SELECT gl.id, gl.invite_code, gl.status, gl.can_view_alerts, gl.can_approve_payments,
+                    gl.created_at, gl.accepted_at, u.id AS member_id, u.name AS member_name, u.username AS member_username
+             FROM guardian_links gl
+             JOIN users u ON u.id = gl.parent_user_id
+             WHERE gl.guardian_user_id = ? AND gl.status = 'active'
+             ORDER BY gl.created_at DESC`
+          )
+          .all(user.id);
+
+    const rawRequests = isParent
+      ? ((await db
+          .prepare(
+            `SELECT far.*, u.name AS responded_by_name
+             FROM family_assistance_requests far
+             LEFT JOIN users u ON u.id = far.responded_by
+             WHERE far.parent_user_id = ?
+             ORDER BY far.created_at DESC LIMIT 25`
+          )
+          .all(user.id)) as Record<string, unknown>[])
+      : ((await db
+          .prepare(
+            `SELECT far.*, pu.name AS parent_name, ru.name AS responded_by_name
+             FROM family_assistance_requests far
+             JOIN guardian_links gl ON gl.parent_user_id = far.parent_user_id
+             JOIN users pu ON pu.id = far.parent_user_id
+             LEFT JOIN users ru ON ru.id = far.responded_by
+             WHERE gl.guardian_user_id = ? AND gl.status = 'active' AND gl.can_view_alerts = 1
+             ORDER BY far.created_at DESC LIMIT 25`
+          )
+          .all(user.id)) as Record<string, unknown>[]);
+
+    const assistanceRequests = rawRequests.map((r) => {
+      let evidence: string[] = [];
+      try {
+        const parsed = JSON.parse(String(r.evidence_json || "[]"));
+        if (Array.isArray(parsed)) evidence = parsed.map(String);
+      } catch {
+        evidence = [];
+      }
+      return {
+        id: String(r.id),
+        parentUserId: String(r.parent_user_id),
+        parentName: r.parent_name ? String(r.parent_name) : user.name,
+        interventionId: r.intervention_id ? String(r.intervention_id) : null,
+        category: String(r.category),
+        summary: String(r.summary),
+        evidence,
+        urgency: r.urgency,
+        status: r.status,
+        guardianResponse: r.guardian_response ? String(r.guardian_response) : null,
+        guardianNote: r.guardian_note ? String(r.guardian_note) : null,
+        respondedByName: r.responded_by_name ? String(r.responded_by_name) : null,
+        createdAt: Number(r.created_at),
+        respondedAt: r.responded_at != null ? Number(r.responded_at) : null,
+      };
+    });
+
+    res.json({ connections, assistanceRequests });
+  });
+
+  app.post("/api/family/help-verify", requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const summary = String(req.body?.summary || "").trim().slice(0, 400);
+    const category = String(req.body?.category || "General Verification").trim().slice(0, 80);
+    const urgency =
+      req.body?.urgency === "emergency" || req.body?.urgency === "high" ? req.body.urgency : "normal";
+    const interventionId =
+      typeof req.body?.interventionId === "string" ? req.body.interventionId.trim() : null;
+    const evidence = Array.isArray(req.body?.evidence)
+      ? req.body.evidence.map((e: unknown) => String(e).slice(0, 200)).slice(0, 6)
+      : [];
+
+    if (!summary) {
+      res.status(400).json({ error: "Please describe what you want your family to verify." });
+      return;
+    }
+
+    const id = generateId("hlp");
+    const now = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO family_assistance_requests (
+          id, parent_user_id, intervention_id, category, summary, evidence_json,
+          urgency, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+      )
+      .run(id, user.id, interventionId, category, summary, JSON.stringify(evidence), urgency, now);
+
+    if (interventionId) {
+      await db
+        .prepare(
+          `UPDATE guardian_interventions
+           SET acknowledgement = 'helped_verify', stage = 'escalate', updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        )
+        .run(now, interventionId, user.id);
+    }
+
+    const links = (await db
+      .prepare(
+        `SELECT guardian_user_id FROM guardian_links
+         WHERE parent_user_id = ? AND status = 'active' AND can_view_alerts = 1 AND guardian_user_id IS NOT NULL`
+      )
+      .all(user.id)) as { guardian_user_id: string }[];
+
+    for (const link of links) {
+      await db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, title, body, severity, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          generateId("ntf"),
+          link.guardian_user_id,
+          `Help Me Verify (${category})`,
+          `${user.name} asked for verification: ${summary.slice(0, 140)}`,
+          urgency === "emergency" || urgency === "high" ? "high" : "medium",
+          now
+        );
+    }
+
+    await writeAudit(user.id, `Help Me Verify created (${category}, ${urgency})`);
+    res.status(201).json({ id, status: "pending", notifiedGuardians: links.length });
+  });
+
+  app.post("/api/family/help-verify/:id/respond", requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const reqRow = (await db
+      .prepare("SELECT * FROM family_assistance_requests WHERE id = ?")
+      .get(req.params.id)) as Record<string, unknown> | undefined;
+
+    if (!reqRow) {
+      res.status(404).json({ error: "Verification request not found." });
+      return;
+    }
+
+    const parentUserId = String(reqRow.parent_user_id);
+    const isOwner = parentUserId === user.id;
+    if (!isOwner) {
+      const link = await db
+        .prepare(
+          `SELECT id FROM guardian_links
+           WHERE parent_user_id = ? AND guardian_user_id = ? AND status = 'active' AND can_view_alerts = 1`
+        )
+        .get(parentUserId, user.id);
+      if (!link) {
+        res.status(403).json({ error: "Not authorized to respond to this family request." });
+        return;
+      }
+    }
+
+    const responseChoice = req.body?.response;
+    if (
+      responseChoice !== "safe_to_proceed" &&
+      responseChoice !== "do_not_proceed" &&
+      responseChoice !== "call_me_now"
+    ) {
+      res.status(400).json({ error: "Invalid guardian response choice." });
+      return;
+    }
+
+    const note = String(req.body?.note || "").trim().slice(0, 350);
+    const now = Date.now();
+    await db
+      .prepare(
+        `UPDATE family_assistance_requests
+         SET status = 'responded', guardian_response = ?, guardian_note = ?, responded_by = ?, responded_at = ?
+         WHERE id = ?`
+      )
+      .run(responseChoice, note || null, user.id, now, req.params.id);
+
+    if (!isOwner) {
+      await db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, title, body, severity, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          generateId("ntf"),
+          parentUserId,
+          `Family Verification Reply from ${user.name}`,
+          `Recommendation: ${responseChoice.replace(/_/g, " ")}${note ? ` — ${note}` : ""}`,
+          responseChoice === "do_not_proceed" || responseChoice === "call_me_now" ? "high" : "low",
+          now
+        );
+    }
+
+    await writeAudit(user.id, `Help Me Verify ${req.params.id} responded: ${responseChoice}`);
+    res.json({ ok: true, status: "responded", guardianResponse: responseChoice });
+  });
+
+  app.put("/api/family/links/:id/permissions", requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const link = (await db
+      .prepare("SELECT * FROM guardian_links WHERE id = ? AND parent_user_id = ?")
+      .get(req.params.id, user.id)) as Record<string, unknown> | undefined;
+
+    if (!link) {
+      res.status(404).json({ error: "Family connection not found." });
+      return;
+    }
+
+    const canViewAlerts = req.body?.canViewAlerts ? 1 : 0;
+    const canApprovePayments = req.body?.canApprovePayments ? 1 : 0;
+
+    await db
+      .prepare(
+        `UPDATE guardian_links
+         SET can_view_alerts = ?, can_approve_payments = ?
+         WHERE id = ? AND parent_user_id = ?`
+      )
+      .run(canViewAlerts, canApprovePayments, req.params.id, user.id);
+
+    await writeAudit(
+      user.id,
+      `Updated family link ${req.params.id} permissions (alerts=${canViewAlerts}, approvals=${canApprovePayments})`
+    );
+    res.json({ ok: true, canViewAlerts: Boolean(canViewAlerts), canApprovePayments: Boolean(canApprovePayments) });
   });
 
   return app;

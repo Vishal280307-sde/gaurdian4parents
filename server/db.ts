@@ -605,6 +605,46 @@ export async function initDb(): Promise<void> {
       value TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS guardian_interventions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      title TEXT NOT NULL,
+      title_hi TEXT NOT NULL,
+      evidence_json TEXT NOT NULL,
+      score INTEGER NOT NULL,
+      risk_level TEXT NOT NULL CHECK(risk_level IN ('LOW', 'MODERATE', 'HIGH')),
+      verification_status TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      status TEXT NOT NULL,
+      acknowledgement TEXT NOT NULL,
+      plain_explanation TEXT NOT NULL,
+      plain_explanation_hi TEXT NOT NULL,
+      recommended_action TEXT NOT NULL,
+      recommended_action_hi TEXT NOT NULL,
+      disclaimer TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      acknowledged_at INTEGER,
+      resolved_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS family_assistance_requests (
+      id TEXT PRIMARY KEY,
+      parent_user_id TEXT NOT NULL,
+      intervention_id TEXT,
+      category TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      evidence_json TEXT NOT NULL,
+      urgency TEXT NOT NULL CHECK(urgency IN ('normal', 'high', 'emergency')),
+      status TEXT NOT NULL CHECK(status IN ('pending', 'responded', 'resolved')),
+      guardian_response TEXT,
+      guardian_note TEXT,
+      responded_by TEXT,
+      created_at INTEGER NOT NULL,
+      responded_at INTEGER
+    );
   `);
 
   const bankCols = s.prepare("PRAGMA table_info(epp_bank_directory)").all() as { name: string }[];

@@ -33,6 +33,10 @@ import {
   Trash2,
   Loader2,
   RotateCcw,
+  Sun,
+  Moon,
+  Monitor,
+  HelpCircle,
 } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { apiFetch, setMemoryAuthToken } from "./lib/api";
@@ -50,6 +54,7 @@ import { EmergencyCallProvider } from "./context/EmergencyCallContext";
 import { EmergencyBankCallModal, EmergencyCallButton } from "./components/EmergencyBankCallModal";
 import { GuardianVoiceModal } from "./components/GuardianVoiceModal";
 import { LanguageSelectorModal } from "./components/LanguageSelectorModal";
+import { GuidedWalkthroughModal } from "./components/GuidedWalkthroughModal";
 import { AiProviderSwitcher, GeminiSparkleIcon } from "./components/GeminiBadgeIcon";
 import { SafeMarkdownText } from "./components/SafeMarkdownText";
 import { EmergencyAssistance2D, GuardianAi2D } from "./components/Illustrations2D";
@@ -59,10 +64,12 @@ import type {
   AppStatePayload,
   AuthUser,
   EmergencyCallContext,
+  ExperienceMode,
   FontSizeScale,
   GuardianIntelContext,
   LangCode,
   TabKey,
+  ThemeMode,
   UnifiedChatMessage,
   VoiceLangCode,
   VoiceNavTarget,
@@ -125,9 +132,64 @@ export default function App() {
   const [openLiveScannerInitially, setOpenLiveScannerInitially] = useState(false);
   const [focusedAwarenessCard, setFocusedAwarenessCard] = useState<ScamAwarenessId | null>(null);
 
-  // Voice & Language modals
+  // Voice, Language & Walkthrough modals
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [langModalOpen, setLangModalOpen] = useState(false);
+  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem("guardian_theme");
+      if (saved === "light" || saved === "dark" || saved === "system") return saved;
+    } catch {
+      // ignore
+    }
+    return "light";
+  });
+
+  const [experienceMode, setExperienceMode] = useState<ExperienceMode>(() => {
+    try {
+      const saved = localStorage.getItem("guardian_experience_mode");
+      if (saved === "simple" || saved === "standard" || saved === "advanced") return saved;
+    } catch {
+      // ignore
+    }
+    return "standard";
+  });
+
+  useEffect(() => {
+    const applyTheme = () => {
+      const root = document.documentElement;
+      const prefersDark =
+        typeof window !== "undefined" &&
+        window.matchMedia &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const isDark = themeMode === "dark" || (themeMode === "system" && prefersDark);
+      root.setAttribute("data-theme", isDark ? "dark" : "light");
+      root.setAttribute("data-theme-pref", themeMode);
+      if (isDark) root.classList.add("dark");
+      else root.classList.remove("dark");
+    };
+    applyTheme();
+    try {
+      localStorage.setItem("guardian_theme", themeMode);
+    } catch {
+      // ignore
+    }
+    if (themeMode !== "system" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => applyTheme();
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, [themeMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("guardian_experience_mode", experienceMode);
+    } catch {
+      // ignore
+    }
+  }, [experienceMode]);
 
   // Top bar global search
   const [searchQuery, setSearchQuery] = useState("");
@@ -1025,6 +1087,72 @@ export default function App() {
                     <span>{activeVoiceLangObj.scriptBadge}</span>
                   </button>
 
+                  {/* Theme Switcher (Light Warm Ivory / Dark Forest / System) */}
+                  <div
+                    className="hidden sm:inline-flex items-center rounded-xl border border-[#C6A15B]/30 bg-[#10243A]/80 overflow-hidden shrink-0"
+                    role="group"
+                    aria-label={lang === "hi" ? "थीम चुनें" : "Theme selector"}
+                  >
+                    {(
+                      [
+                        { id: "light", Icon: Sun, label: "Warm Ivory Light" },
+                        { id: "dark", Icon: Moon, label: "Forest Dark" },
+                        { id: "system", Icon: Monitor, label: "System Theme" },
+                      ] as const
+                    ).map(({ id, Icon, label }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setThemeMode(id)}
+                        title={label}
+                        aria-label={label}
+                        className={`min-h-[38px] px-2 flex items-center justify-center transition-colors cursor-pointer ${
+                          themeMode === id
+                            ? "text-[#E6C98A] bg-[#252A32]/60"
+                            : "text-[#AEBBC9] hover:text-[#F4F0E6]"
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Experience Mode Selector (Simple / Standard / Advanced) */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExperienceMode((m) =>
+                        m === "simple" ? "standard" : m === "standard" ? "advanced" : "simple"
+                      )
+                    }
+                    title={lang === "hi" ? "अनुभव मोड बदलें" : "Switch experience complexity mode"}
+                    className="hidden md:inline-flex min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#C6A15B]/30 bg-[#10243A]/80 text-xs font-semibold text-[#E6C98A] hover:border-[#E6C98A] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {experienceMode === "simple"
+                      ? lang === "hi"
+                        ? "सरल मोड"
+                        : "Simple"
+                      : experienceMode === "advanced"
+                        ? lang === "hi"
+                          ? "उन्नत मोड"
+                          : "Advanced"
+                        : lang === "hi"
+                          ? "मानक मोड"
+                          : "Standard"}
+                  </button>
+
+                  {/* Guided Walkthrough */}
+                  <button
+                    type="button"
+                    onClick={() => setWalkthroughOpen(true)}
+                    title={lang === "hi" ? "त्वरित मार्गदर्शन" : "Guided Walkthrough"}
+                    aria-label={lang === "hi" ? "त्वरित मार्गदर्शन" : "Open guided walkthrough"}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#C6A15B]/30 bg-[#10243A]/80 text-xs font-semibold text-[#F4F0E6] hover:border-[#E6C98A] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5 text-[#E6C98A]" />
+                    <span className="hidden lg:inline">{lang === "hi" ? "गाइड" : "Guide"}</span>
+                  </button>
+
                   {/* UI EN / HI quick toggle */}
                   <button
                     type="button"
@@ -1183,6 +1311,8 @@ export default function App() {
                 <OverviewTab
                   state={state}
                   lang={lang}
+                  voiceLang={voiceLang}
+                  experienceMode={experienceMode}
                   onNavigate={navigateTab}
                   onRefresh={refreshState}
                   onOpenLiveQr={openLiveQrScanner}
@@ -1919,6 +2049,13 @@ export default function App() {
               </div>
             </div>
           )}
+          <GuidedWalkthroughModal
+            open={walkthroughOpen}
+            onClose={() => setWalkthroughOpen(false)}
+            lang={lang}
+            voiceLang={voiceLang}
+            onNavigate={navigateTab}
+          />
         </div>
       </EmergencyCallProvider>
     </MotionConfig>

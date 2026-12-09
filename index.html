@@ -3,30 +3,37 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Guardian for Parents — Parents AI Platform</title>
+    <title>Guardian AI 2.0 — Family Digital Safety & Parents AI Platform</title>
     <meta
       name="description"
-      content="Family digital-safety, scam defense, QR inspection, call-timing protection, and consent-first Parents AI financial insights."
+      content="Quiet Luxury × Accessible Fintech family digital-safety, scam defense, QR inspection, Guardian Intelligence Center, and consent-first Parents AI."
     />
-    <meta property="og:title" content="Guardian for Parents — Parents AI Platform" />
+    <meta property="og:title" content="Guardian AI 2.0 — Family Digital Safety Platform" />
     <meta
       property="og:description"
-      content="Consent-first family safety, scam detection, QR intelligence, call timing watch, and Parents AI workspace."
+      content="Consent-first family safety, scam detection, QR intelligence, Guardian Intervention System, and Parents AI workspace."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Montserrat:wght@700;800&display=swap"
       rel="stylesheet"
     />
     <script>
       (function () {
         try {
           var root = document.documentElement;
-          root.setAttribute('data-theme', 'dark');
-          root.classList.add('dark');
+          var pref = localStorage.getItem('guardian_theme') || 'light';
+          var isDark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          root.setAttribute('data-theme', isDark ? 'dark' : 'light');
+          root.setAttribute('data-theme-pref', pref);
+          if (isDark) {
+            root.classList.add('dark');
+          } else {
+            root.classList.remove('dark');
+          }
           var fontMap = { sm: '14px', base: '16px', lg: '18px', xl: '20px' };
           var fs = localStorage.getItem('guardian_font_scale') || 'base';
           root.style.fontSize = fontMap[fs] || '16px';
@@ -34,7 +41,7 @@
       })();
     </script>
   </head>
-  <body class="bg-[#071525] text-[#F4F0E6] antialiased selection:bg-[#C6A15B]/30 selection:text-[#F4F0E6]">
+  <body class="antialiased selection:bg-[#C6A15B]/30">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
