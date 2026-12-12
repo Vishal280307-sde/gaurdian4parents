@@ -16,10 +16,6 @@ import { ContextualAwarenessLinks } from "./ContextualAwarenessLinks";
 import { AiProviderSwitcher } from "./GeminiBadgeIcon";
 import { SafeMarkdownText } from "./SafeMarkdownText";
 import { Cybersecurity2D, QrScam2D } from "./Illustrations2D";
-import {
-  MultiLayerFraudReportCard,
-  type MultiLayerFraudReportView,
-} from "./MultiLayerFraudReportCard";
 import type { ScamAwarenessId } from "../data/awarenessContent";
 import type {
   AiProviderId,
@@ -123,7 +119,6 @@ export const ScamQrTab: React.FC<ScamQrTabProps> = ({
     evaluateMessageLocally(SAMPLE_MESSAGES[0].text)
   );
   const [aiExplain, setAiExplain] = useState<{ explanation: string; nextSteps: string[] } | null>(null);
-  const [multiLayerReport, setMultiLayerReport] = useState<MultiLayerFraudReportView | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [busyMsg, setBusyMsg] = useState(false);
   const [reportNotice, setReportNotice] = useState<string | null>(null);
@@ -153,7 +148,6 @@ export const ScamQrTab: React.FC<ScamQrTabProps> = ({
     const local = evaluateMessageLocally(msgText);
     setAssessment(local);
     setAiExplain(null);
-    setMultiLayerReport(null);
     setAiError(null);
     setReportNotice(null);
     if (!msgText.trim()) return;
@@ -181,35 +175,19 @@ export const ScamQrTab: React.FC<ScamQrTabProps> = ({
           }),
         });
       }
-      const [expResult, multiResult] = await Promise.allSettled([
-        apiFetch<{ explanation: string; nextSteps: string[] }>("/api/ai/explain", {
-          method: "POST",
-          body: JSON.stringify({
-            text: msgText,
-            signals: local.signals,
-            level: local.level,
-            lang,
-            voiceLang,
-            provider: activeProvider,
-            contextType: "message",
-          }),
+      const exp = await apiFetch<{ explanation: string; nextSteps: string[] }>("/api/ai/explain", {
+        method: "POST",
+        body: JSON.stringify({
+          text: msgText,
+          signals: local.signals,
+          level: local.level,
+          lang,
+          voiceLang,
+          provider: activeProvider,
+          contextType: "message",
         }),
-        apiFetch<{ report: MultiLayerFraudReportView }>("/api/fraud/multi-layer-analyze", {
-          method: "POST",
-          body: JSON.stringify({
-            message: msgText,
-            allowLiveProbe: true,
-          }),
-        }),
-      ]);
-      if (multiResult.status === "fulfilled" && multiResult.value?.report) {
-        setMultiLayerReport(multiResult.value.report);
-      }
-      if (expResult.status === "fulfilled") {
-        setAiExplain(expResult.value);
-      } else {
-        throw expResult.reason;
-      }
+      });
+      setAiExplain(exp);
       await onRefresh();
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "AI explanation unavailable.");
@@ -595,10 +573,6 @@ export const ScamQrTab: React.FC<ScamQrTabProps> = ({
                     }
                   />
                 </div>
-              )}
-
-              {multiLayerReport && (
-                <MultiLayerFraudReportCard report={multiLayerReport} lang={lang} />
               )}
 
               {aiExplain && (

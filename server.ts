@@ -61,7 +61,6 @@ import {
   listInterventionsForUser,
   updateInterventionLifecycle,
 } from "./server/interventionEngine.ts";
-import { runMultiLayerFraudAnalysis } from "./server/multiLayerFraudEngine.ts";
 import {
   applyUserCallDecision,
   cleanupCallWatcherRetention,
@@ -3497,58 +3496,6 @@ export function createApp() {
         : "Internal server error.";
     res.status(status).json({ error: errorMessage });
   });
-
-  // =========================================================================
-  // Guardian AI — Advanced Multi-Layer Fraud Detection Engine
-  // =========================================================================
-  app.post(
-    "/api/fraud/multi-layer-analyze",
-    requireAuth,
-    asyncHandler(async (req: AuthedRequest, res) => {
-      const user = req.authUser!;
-      if (!checkRateLimit(`multi-fraud:${user.id}`, 30, 60_000)) {
-        res.status(429).json({ error: "Too many fraud analysis requests. Please wait a minute." });
-        return;
-      }
-      const messageText = String(req.body?.message || "").trim().slice(0, 3000);
-      const explicitUrl = typeof req.body?.url === "string" ? req.body.url.trim().slice(0, 600) : null;
-      const explicitUpiId = typeof req.body?.upiId === "string" ? req.body.upiId.trim().slice(0, 120) : null;
-      const explicitPayeeName =
-        typeof req.body?.payeeName === "string" ? req.body.payeeName.trim().slice(0, 120) : null;
-      const allowLiveProbe = req.body?.allowLiveProbe !== false;
-
-      if (!messageText && !explicitUrl && !explicitUpiId) {
-        res.status(400).json({ error: "Provide a message, URL, or UPI ID to analyze." });
-        return;
-      }
-
-      const report = await runMultiLayerFraudAnalysis({
-        messageText,
-        explicitUrl,
-        explicitUpiId,
-        explicitPayeeName,
-        allowLiveProbe,
-      });
-
-      if (report.finalRiskLevel === "HIGH" || report.finalRiskLevel === "MODERATE") {
-        try {
-          await createIntervention({
-            userId: user.id,
-            source: report.websiteInvestigations.length > 0 ? "link_inspection" : "sms_analysis",
-            title: report.headline,
-            titleHi: report.headlineHi,
-            evidence: report.reasons.length > 0 ? report.reasons : report.unverifiedClaims.slice(0, 3),
-            rawScore: report.finalRiskLevel === "HIGH" ? 85 : 55,
-          });
-        } catch {
-          // Non-fatal
-        }
-      }
-
-      await writeAudit(user.id, `Multi-layer fraud scan completed (${report.finalRiskLevel})`);
-      res.json({ report });
-    })
-  );
 
   // =========================================================================
   // Guardian AI 2.0 — Intelligence Center, 7-Stage Interventions & Family Trust
