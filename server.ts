@@ -168,7 +168,11 @@ export async function ensureServerReady(): Promise<void> {
       await initDb();
       await seedInitialDemoUsersIfEmpty();
       await seedDefaultBankDirectoryIfEmpty();
-      await initAiConfig();
+      try {
+        await initAiConfig();
+      } catch (aiErr) {
+        console.warn("[guardian] Non-fatal initAiConfig warning:", aiErr instanceof Error ? aiErr.message : aiErr);
+      }
       readyInitialized = true;
     })().catch((err) => {
       readyPromise = null;
@@ -3510,7 +3514,7 @@ export function createApp() {
       const link = await db
         .prepare(
           `SELECT id FROM guardian_links
-           WHERE parent_user_id = ? AND guardian_user_id = ? AND status = 'active' AND can_view_alerts = 1`
+           WHERE parent_id = ? AND guardian_id = ? AND status = 'active' AND can_view_alerts = 1`
         )
         .get(requestedParentId, user.id);
       if (!link) {
@@ -3563,20 +3567,21 @@ export function createApp() {
     if (action === "escalate") {
       const links = (await db
         .prepare(
-          `SELECT guardian_user_id FROM guardian_links
-           WHERE parent_user_id = ? AND status = 'active' AND can_view_alerts = 1 AND guardian_user_id IS NOT NULL`
+          `SELECT guardian_id FROM guardian_links
+           WHERE parent_id = ? AND status = 'active' AND can_view_alerts = 1 AND guardian_id IS NOT NULL`
         )
-        .all(updated.userId)) as { guardian_user_id: string }[];
+        .all(updated.userId)) as { guardian_id: string }[];
       const now = Date.now();
       for (const link of links) {
         await db
           .prepare(
-            `INSERT INTO notifications (id, user_id, title, body, severity, created_at)
-             VALUES (?, ?, ?, ?, 'high', ?)`
+            `INSERT INTO notifications (id, recipient_id, parent_id, kind, title, body, delivery_status, created_at)
+             VALUES (?, ?, ?, 'intervention_escalation', ?, ?, 'delivered', ?)`
           )
           .run(
             generateId("ntf"),
-            link.guardian_user_id,
+            link.guardian_id,
+            updated.userId,
             `Family Escalation: ${updated.title}`,
             `${user.name} escalated a ${updated.riskLevel} risk alert (${updated.score}/100): ${updated.plainExplanation.slice(0, 140)}`,
             now
@@ -3596,20 +3601,20 @@ export function createApp() {
       ? await db
           .prepare(
             `SELECT gl.id, gl.invite_code, gl.status, gl.can_view_alerts, gl.can_approve_payments,
-                    gl.created_at, gl.accepted_at, u.id AS member_id, u.name AS member_name, u.username AS member_username
+                    gl.created_at, gl.verified_at AS accepted_at, u.id AS member_id, u.name AS member_name, u.username AS member_username
              FROM guardian_links gl
-             LEFT JOIN users u ON u.id = gl.guardian_user_id
-             WHERE gl.parent_user_id = ?
+             LEFT JOIN users u ON u.id = gl.guardian_id
+             WHERE gl.parent_id = ?
              ORDER BY gl.created_at DESC`
           )
           .all(user.id)
       : await db
           .prepare(
             `SELECT gl.id, gl.invite_code, gl.status, gl.can_view_alerts, gl.can_approve_payments,
-                    gl.created_at, gl.accepted_at, u.id AS member_id, u.name AS member_name, u.username AS member_username
+                    gl.created_at, gl.verified_at AS accepted_at, u.id AS member_id, u.name AS member_name, u.username AS member_username
              FROM guardian_links gl
-             JOIN users u ON u.id = gl.parent_user_id
-             WHERE gl.guardian_user_id = ? AND gl.status = 'active'
+             JOIN users u ON u.id = gl.parent_id
+             WHERE gl.guardian_id = ? AND gl.status = 'active'
              ORDER BY gl.created_at DESC`
           )
           .all(user.id);
@@ -3628,10 +3633,10 @@ export function createApp() {
           .prepare(
             `SELECT far.*, pu.name AS parent_name, ru.name AS responded_by_name
              FROM family_assistance_requests far
-             JOIN guardian_links gl ON gl.parent_user_id = far.parent_user_id
+             JOIN guardian_links gl ON gl.parent_id = far.parent_user_id
              JOIN users pu ON pu.id = far.parent_user_id
              LEFT JOIN users ru ON ru.id = far.responded_by
-             WHERE gl.guardian_user_id = ? AND gl.status = 'active' AND gl.can_view_alerts = 1
+             WHERE gl.guardian_id = ? AND gl.status = 'active' AND gl.can_view_alerts = 1
              ORDER BY far.created_at DESC LIMIT 25`
           )
           .all(user.id)) as Record<string, unknown>[]);
@@ -3705,23 +3710,23 @@ export function createApp() {
 
     const links = (await db
       .prepare(
-        `SELECT guardian_user_id FROM guardian_links
-         WHERE parent_user_id = ? AND status = 'active' AND can_view_alerts = 1 AND guardian_user_id IS NOT NULL`
+        `SELECT guardian_id FROM guardian_links
+         WHERE parent_id = ? AND status = 'active' AND can_view_alerts = 1 AND guardian_id IS NOT NULL`
       )
-      .all(user.id)) as { guardian_user_id: string }[];
+      .all(user.id)) as { guardian_id: string }[];
 
     for (const link of links) {
       await db
         .prepare(
-          `INSERT INTO notifications (id, user_id, title, body, severity, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`
+          `INSERT INTO notifications (id, recipient_id, parent_id, kind, title, body, delivery_status, created_at)
+           VALUES (?, ?, ?, 'help_verify', ?, ?, 'delivered', ?)`
         )
         .run(
           generateId("ntf"),
-          link.guardian_user_id,
+          link.guardian_id,
+          user.id,
           `Help Me Verify (${category})`,
           `${user.name} asked for verification: ${summary.slice(0, 140)}`,
-          urgency === "emergency" || urgency === "high" ? "high" : "medium",
           now
         );
     }
@@ -3747,7 +3752,7 @@ export function createApp() {
       const link = await db
         .prepare(
           `SELECT id FROM guardian_links
-           WHERE parent_user_id = ? AND guardian_user_id = ? AND status = 'active' AND can_view_alerts = 1`
+           WHERE parent_id = ? AND guardian_id = ? AND status = 'active' AND can_view_alerts = 1`
         )
         .get(parentUserId, user.id);
       if (!link) {
@@ -3779,15 +3784,15 @@ export function createApp() {
     if (!isOwner) {
       await db
         .prepare(
-          `INSERT INTO notifications (id, user_id, title, body, severity, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`
+          `INSERT INTO notifications (id, recipient_id, parent_id, kind, title, body, delivery_status, created_at)
+           VALUES (?, ?, ?, 'help_verify_reply', ?, ?, 'delivered', ?)`
         )
         .run(
           generateId("ntf"),
           parentUserId,
+          parentUserId,
           `Family Verification Reply from ${user.name}`,
           `Recommendation: ${responseChoice.replace(/_/g, " ")}${note ? ` — ${note}` : ""}`,
-          responseChoice === "do_not_proceed" || responseChoice === "call_me_now" ? "high" : "low",
           now
         );
     }
@@ -3799,7 +3804,7 @@ export function createApp() {
   app.put("/api/family/links/:id/permissions", requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const link = (await db
-      .prepare("SELECT * FROM guardian_links WHERE id = ? AND parent_user_id = ?")
+      .prepare("SELECT * FROM guardian_links WHERE id = ? AND parent_id = ?")
       .get(req.params.id, user.id)) as Record<string, unknown> | undefined;
 
     if (!link) {
@@ -3814,7 +3819,7 @@ export function createApp() {
       .prepare(
         `UPDATE guardian_links
          SET can_view_alerts = ?, can_approve_payments = ?
-         WHERE id = ? AND parent_user_id = ?`
+         WHERE id = ? AND parent_id = ?`
       )
       .run(canViewAlerts, canApprovePayments, req.params.id, user.id);
 
@@ -3823,6 +3828,20 @@ export function createApp() {
       `Updated family link ${req.params.id} permissions (alerts=${canViewAlerts}, approvals=${canApprovePayments})`
     );
     res.json({ ok: true, canViewAlerts: Boolean(canViewAlerts), canApprovePayments: Boolean(canApprovePayments) });
+  });
+
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error("[guardian] Unhandled API error:", err instanceof Error ? err.stack || err.message : err);
+    if (res.headersSent) return;
+    const status =
+      typeof (err as { statusCode?: unknown })?.statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : "An unexpected server error occurred. Please try again.";
+    res.status(status).json({ error: message });
   });
 
   return app;

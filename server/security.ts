@@ -97,14 +97,19 @@ export function hashSecret(secret: string): string {
 }
 
 export function verifySecret(secret: string, storedHash: string): boolean {
-  const parts = storedHash.split(":");
-  if (parts.length !== 2) return false;
-  const [salt, keyHex] = parts;
-  if (!salt || !keyHex) return false;
-  const derived = crypto.scryptSync(secret, salt, 64);
-  const storedBuf = Buffer.from(keyHex, "hex");
-  if (derived.length !== storedBuf.length) return false;
-  return crypto.timingSafeEqual(derived, storedBuf);
+  try {
+    if (!secret || !storedHash || typeof storedHash !== "string") return false;
+    const parts = storedHash.split(":");
+    if (parts.length !== 2) return false;
+    const [salt, keyHex] = parts;
+    if (!salt || !keyHex) return false;
+    const derived = crypto.scryptSync(secret, salt, 64);
+    const storedBuf = Buffer.from(keyHex, "hex");
+    if (derived.length !== storedBuf.length) return false;
+    return crypto.timingSafeEqual(derived, storedBuf);
+  } catch {
+    return false;
+  }
 }
 
 export function hashToken(token: string): string {
@@ -119,19 +124,23 @@ export function sanitizeAuditText(raw: string): string {
 }
 
 export async function writeAudit(userId: string, event: string): Promise<void> {
-  const clean = sanitizeAuditText(event);
-  const now = Date.now();
-  const prev = (await db
-    .prepare("SELECT hash FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1")
-    .get(userId)) as { hash: string } | undefined;
-  const hash = crypto
-    .createHash("sha256")
-    .update(`${prev?.hash || "GENESIS"}|${userId}|${clean}|${now}`)
-    .digest("hex")
-    .slice(0, 16);
-  await db
-    .prepare("INSERT INTO audit_logs (id, user_id, event, hash, created_at) VALUES (?, ?, ?, ?, ?)")
-    .run(generateId("aud"), userId, clean, hash, now);
+  try {
+    const clean = sanitizeAuditText(event);
+    const now = Date.now();
+    const prev = (await db
+      .prepare("SELECT hash FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1")
+      .get(userId)) as { hash: string } | undefined;
+    const hash = crypto
+      .createHash("sha256")
+      .update(`${prev?.hash || "GENESIS"}|${userId}|${clean}|${now}`)
+      .digest("hex")
+      .slice(0, 16);
+    await db
+      .prepare("INSERT INTO audit_logs (id, user_id, event, hash, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(generateId("aud"), userId, clean, hash, now);
+  } catch (err) {
+    console.warn("[guardian] Audit log write skipped:", err instanceof Error ? err.message : err);
+  }
 }
 
 export async function createSession(req: express.Request, res: express.Response, user: AuthUser): Promise<string> {

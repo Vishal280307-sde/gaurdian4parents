@@ -53,10 +53,22 @@ function resolveDbPath(): string {
 function getSqlite(): DatabaseSync {
   if (!sqliteInstance) {
     const dbPath = resolveDbPath();
-    sqliteInstance = new DatabaseSync(dbPath);
-    sqliteInstance.exec("PRAGMA journal_mode = WAL;");
-    sqliteInstance.exec("PRAGMA foreign_keys = ON;");
-    sqliteInstance.exec("PRAGMA busy_timeout = 5000;");
+    try {
+      sqliteInstance = new DatabaseSync(dbPath);
+    } catch {
+      sqliteInstance = new DatabaseSync(":memory:");
+    }
+    try {
+      sqliteInstance.exec("PRAGMA journal_mode = WAL;");
+    } catch {
+      // Fallback to default journal mode on filesystems that disallow WAL
+    }
+    try {
+      sqliteInstance.exec("PRAGMA foreign_keys = ON;");
+      sqliteInstance.exec("PRAGMA busy_timeout = 5000;");
+    } catch {
+      // Ignore pragma errors
+    }
   }
   return sqliteInstance;
 }
@@ -668,6 +680,15 @@ export async function initDb(): Promise<void> {
   }
   if (!existingUserColNames.has("profile_picture")) {
     s.exec("ALTER TABLE users ADD COLUMN profile_picture TEXT;");
+  }
+
+  const linkCols = s.prepare("PRAGMA table_info(guardian_links)").all() as { name: string }[];
+  const existingLinkColNames = new Set(linkCols.map((c) => c.name));
+  if (!existingLinkColNames.has("can_view_alerts")) {
+    s.exec("ALTER TABLE guardian_links ADD COLUMN can_view_alerts INTEGER NOT NULL DEFAULT 1;");
+  }
+  if (!existingLinkColNames.has("can_approve_payments")) {
+    s.exec("ALTER TABLE guardian_links ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 1;");
   }
 }
 

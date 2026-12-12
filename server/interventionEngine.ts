@@ -329,7 +329,7 @@ export async function updateInterventionLifecycle(input: {
     const link = await db
       .prepare(
         `SELECT id FROM guardian_links
-         WHERE parent_user_id = ? AND guardian_user_id = ? AND status = 'active' AND can_view_alerts = 1`
+         WHERE parent_id = ? AND guardian_id = ? AND status = 'active' AND can_view_alerts = 1`
       )
       .get(ownerId, input.actorUserId);
     if (!link) return null;
