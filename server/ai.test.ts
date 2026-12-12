@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildGeminiMultiTurnContents,
   buildGuardianContextBlock,
   chatWithGemini,
   DEFAULT_GEMINI_MODEL,
   detectVoiceNavigationIntent,
+  extractGeminiResponseText,
   FALLBACK_MODELS,
   getActiveGeminiModel,
   GeminiServiceError,
@@ -171,24 +173,38 @@ test("6. transcribeAudioWithGemini rejects unsupported audio MIME types and empt
   );
 });
 
-test("7. voiceAssist and chatWithGemini fall back cleanly to Guardian Safety Advisor when Gemini encounters errors", async () => {
-  const voiceRes = await voiceAssist({
-    transcript: "Should I click this lucky draw link?",
-    voiceLang: "en",
-    provider: "gemini",
-  });
-  assert.ok(voiceRes.reply.length > 0);
-  assert.ok(voiceRes.spokenReply.length > 0);
-  assert.equal(voiceRes.languageCode, "en");
+test("7. provider=gemini surfaces explicit error when unconfigured instead of silent hardcoded fallback", async () => {
+  await assert.rejects(
+    () =>
+      voiceAssist({
+        transcript: "Should I click this lucky draw link?",
+        voiceLang: "en",
+        provider: "gemini",
+      }),
+    (err: unknown) => err instanceof GeminiServiceError && err.code === "GEMINI_KEY_MISSING"
+  );
 
-  const chatRes = await chatWithGemini({
+  await assert.rejects(
+    () =>
+      chatWithGemini({
+        history: [],
+        message: "Should I share OTP?",
+        signals: [],
+        lang: "en",
+        provider: "gemini",
+      }),
+    (err: unknown) => err instanceof GeminiServiceError && err.code === "GEMINI_KEY_MISSING"
+  );
+
+  const explicitGuardian = await chatWithGemini({
     history: [],
     message: "Should I share OTP?",
     signals: [],
     lang: "en",
-    provider: "gemini",
+    provider: "guardian",
   });
-  assert.ok(chatRes.text.length > 0);
+  assert.equal(explicitGuardian.providerUsed, "guardian");
+  assert.ok(explicitGuardian.text.length > 0);
 });
 
 test("8. Gemini model defaults to active 2.5/2.0 series with reliable fallbacks and test ping", async () => {
@@ -200,4 +216,31 @@ test("8. Gemini model defaults to active 2.5/2.0 series with reliable fallbacks 
   const testPing = await testGeminiConnection("");
   assert.equal(testPing.ok, false);
   assert.equal(testPing.code, "GEMINI_KEY_MISSING");
+});
+
+test("9. buildGeminiMultiTurnContents preserves conversation roles and latest user query", () => {
+  const contents = buildGeminiMultiTurnContents({
+    history: [
+      { role: "assistant", text: "Hello, how can I help?" },
+      { role: "user", text: "I got a call from 9876543210 asking for KYC." },
+      { role: "assistant", text: "That sounds like a KYC scam. Do not share OTP." },
+    ],
+    message: "What should I do if I already tapped their link?",
+    contextBlock: "Active Section: Phone Fraud",
+  });
+
+  // Leading model greeting trimmed so contents starts with user turn
+  assert.equal(contents[0].role, "user");
+  assert.ok(contents[0].parts[0].text.includes("[NUMBER]"));
+  assert.equal(contents[1].role, "model");
+  assert.equal(contents[2].role, "user");
+  assert.ok(contents[2].parts[0].text.includes("What should I do if I already tapped their link?"));
+  assert.ok(contents[2].parts[0].text.includes("Active Section: Phone Fraud"));
+
+  assert.equal(
+    extractGeminiResponseText({
+      candidates: [{ content: { parts: [{ text: "Disconnect internet " }, { text: "and call 1930." }] } }],
+    }),
+    "Disconnect internet and call 1930."
+  );
 });

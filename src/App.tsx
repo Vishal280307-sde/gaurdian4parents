@@ -42,6 +42,7 @@ import { MotionConfig } from "motion/react";
 import { apiFetch, setMemoryAuthToken } from "./lib/api";
 import { isTtsSupported, speakAlertText, stopSpeaking } from "./lib/tts";
 import { getVoiceLanguageOption } from "./lib/voiceAssistant";
+import { useVoiceAutoSend } from "./lib/useVoiceAutoSend";
 import { AuthGate } from "./components/AuthGate";
 import { OverviewTab } from "./components/OverviewTab";
 import { ScamQrTab } from "./components/ScamQrTab";
@@ -461,36 +462,6 @@ export default function App() {
       };
       setAiChatMessages((prev) => [...prev, aiMsg]);
     } catch (err) {
-      if (chosenProvider === "gemini") {
-        try {
-          const res = await apiFetch<{ text: string; providerUsed?: AiProviderId }>("/api/ai/chat", {
-            method: "POST",
-            body: JSON.stringify({
-              message: prompt,
-              history: historyForApi,
-              lang,
-              voiceLang,
-              provider: "guardian",
-              guardianContext: activeContextPayload,
-            }),
-          });
-          const replyText = (res.text || "").trim();
-          if (replyText) {
-            const aiMsg: UnifiedChatMessage = {
-              id: `c-a-${Date.now() + 1}`,
-              role: "assistant",
-              text: replyText,
-              providerUsed: "guardian",
-              timestamp: Date.now(),
-            };
-            setAiChatMessages((prev) => [...prev, aiMsg]);
-            setAiProvider("guardian");
-            return;
-          }
-        } catch {
-          // continue to regular error display
-        }
-      }
       const msg =
         err instanceof Error
           ? err.message
@@ -708,6 +679,23 @@ export default function App() {
   const primarySavedBank =
     state?.userBanks?.find((b) => b.isPrimary) || state?.userBanks?.[0] || null;
   const activeVoiceLangObj = getVoiceLanguageOption(voiceLang);
+
+  const sendChatMessageRef = useRef<(rawText: string, providerOverride?: AiProviderId) => Promise<void>>(
+    async () => {}
+  );
+  sendChatMessageRef.current = sendChatMessage;
+
+  const voiceAuto = useVoiceAutoSend({
+    lang,
+    recognitionLang: activeVoiceLangObj.speechRecognitionLang,
+    silenceThresholdMs: 1200,
+    onLiveTranscript: (text) => {
+      setAiQuickInput(text);
+    },
+    onAutoSubmit: async (finalTranscript) => {
+      await sendChatMessageRef.current(finalTranscript);
+    },
+  });
 
   const renderSidebar = (isMobileDrawer: boolean) => {
     const compact = !isMobileDrawer && sidebarCollapsed;
@@ -1647,6 +1635,18 @@ export default function App() {
                             {lang === "hi" ? "पुनः प्रयास करें" : "Retry"}
                           </button>
                         )}
+                        {aiProvider === "gemini" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAiDrawerOpen(false);
+                              navigateTab("approvals");
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#10243A] border border-[#C6A15B]/45 text-[#E6C98A] font-semibold cursor-pointer"
+                          >
+                            {lang === "hi" ? "Gemini सेटिंग्स" : "Configure Gemini"}
+                          </button>
+                        )}
                         {aiProvider === "gemini" && lastFailedPrompt && (
                           <button
                             type="button"
@@ -1664,11 +1664,92 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* Hands-Free Voice Auto-Send Status & Live Waveform */}
+                  {(voiceAuto.status !== "idle" || voiceAuto.error) && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className={`p-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                        voiceAuto.error
+                          ? "bg-[#2E1219] border-[#E87575]/45 text-[#E87575]"
+                          : "bg-[#0B2825]/80 border-[#43C6A5]/45 text-[#43C6A5]"
+                      }`}
+                    >
+                      {voiceAuto.error ? (
+                        <div className="flex items-center justify-between gap-2 w-full">
+                          <span className="leading-snug">{voiceAuto.error}</span>
+                          <button
+                            type="button"
+                            onClick={voiceAuto.clearError}
+                            className="px-2 py-0.5 rounded bg-[#10243A] text-[10px] font-semibold text-[#F4F0E6] cursor-pointer shrink-0"
+                          >
+                            {lang === "hi" ? "बंद करें" : "Dismiss"}
+                          </button>
+                        </div>
+                      ) : voiceAuto.status === "requesting_permission" ? (
+                        <div className="flex items-center gap-2">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>
+                            {lang === "hi"
+                              ? "माइक्रोफ़ोन अनुमति की प्रतीक्षा..."
+                              : "Requesting microphone access..."}
+                          </span>
+                        </div>
+                      ) : voiceAuto.status === "processing" ? (
+                        <div className="flex items-center gap-2">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>
+                            {lang === "hi"
+                              ? "आपका प्रश्न Gemini को भेजा जा रहा है..."
+                              : "Submitting your spoken question..."}
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="inline-flex items-end gap-0.5 h-4 shrink-0" aria-hidden="true">
+                              <span className="w-1 h-2 bg-[#43C6A5] rounded-full animate-pulse" />
+                              <span className="w-1 h-4 bg-[#E6C98A] rounded-full animate-bounce" />
+                              <span className="w-1 h-2.5 bg-[#43C6A5] rounded-full animate-pulse" />
+                              <span className="w-1 h-3.5 bg-[#E6C98A] rounded-full animate-bounce" />
+                            </span>
+                            <span className="font-semibold truncate">
+                              {lang === "hi"
+                                ? "सुन रहा हूँ... बोलना बंद करते ही (~1.2s) स्वतः भेजेगा"
+                                : "Listening... Pause ~1.2s to auto-send"}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={voiceAuto.stopAndSubmitNow}
+                              className="px-2 py-1 rounded-lg bg-[#166B4D] text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              {lang === "hi" ? "अभी भेजें" : "Send Now"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={voiceAuto.cancelListening}
+                              className="px-2 py-1 rounded-lg bg-[#10243A] border border-[#C6A15B]/35 text-[#F4F0E6] text-[10px] font-semibold cursor-pointer"
+                            >
+                              {lang === "hi" ? "रद्द करें" : "Cancel"}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
                   <form onSubmit={handleQuickAiSubmit} className="flex items-end gap-2">
                     <textarea
                       rows={2}
                       value={aiQuickInput}
-                      onChange={(e) => setAiQuickInput(e.target.value)}
+                      onChange={(e) => {
+                        if (voiceAuto.status === "listening") {
+                          voiceAuto.pauseForManualEdit();
+                        }
+                        setAiQuickInput(e.target.value);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
@@ -1676,22 +1757,66 @@ export default function App() {
                         }
                       }}
                       placeholder={
-                        lang === "hi"
-                          ? "अपना प्रश्न लिखें... (Enter भेजने के लिए)"
-                          : "Ask a safety question... (Enter to send)"
+                        voiceAuto.status === "listening"
+                          ? lang === "hi"
+                            ? "सुन रहा हूँ... आप इसे संपादित भी कर सकते हैं"
+                            : "Listening live... you can also tap to edit"
+                          : lang === "hi"
+                            ? "अपना प्रश्न लिखें या माइक दबाएं... (Enter भेजने के लिए)"
+                            : "Ask a safety question or tap Mic... (Enter to send)"
                       }
                       className="flex-1 min-w-0 rounded-xl border border-[#C6A15B]/35 bg-[#071525]/85 px-3 py-2 text-xs text-[#F4F0E6] placeholder:text-[#AEBBC9] focus:outline-none focus:border-[#E6C98A] resize-none"
                     />
                     <button
+                      type="button"
+                      disabled={aiQuickBusy || voiceAuto.status === "processing"}
+                      onClick={() => {
+                        if (voiceAuto.status === "listening" || voiceAuto.status === "requesting_permission") {
+                          voiceAuto.cancelListening();
+                        } else {
+                          void voiceAuto.startListening();
+                        }
+                      }}
+                      aria-label={
+                        voiceAuto.status === "listening"
+                          ? lang === "hi"
+                            ? "वॉइस सुनना रोकें"
+                            : "Stop voice listening"
+                          : lang === "hi"
+                            ? "हैंड्स-फ़्री वॉइस प्रश्न शुरू करें"
+                            : "Start hands-free voice input"
+                      }
+                      title={
+                        voiceAuto.isSupported
+                          ? lang === "hi"
+                            ? "बोलकर पूछें (रुकने पर स्वतः भेजेगा)"
+                            : "Speak & auto-send on pause"
+                          : lang === "hi"
+                            ? "ब्राउज़र वॉइस समर्थित नहीं"
+                            : "Browser speech recognition unavailable"
+                      }
+                      className={`min-w-[44px] h-11 px-3 rounded-xl border font-bold text-xs inline-flex items-center justify-center transition-all cursor-pointer disabled:opacity-50 shrink-0 ${
+                        voiceAuto.status === "listening"
+                          ? "gm-emergency-btn border-transparent animate-pulse"
+                          : "border-[#C6A15B]/45 bg-[#10243A] text-[#E6C98A] hover:border-[#E6C98A]"
+                      }`}
+                    >
+                      {voiceAuto.status === "listening" ? (
+                        <Square className="w-4 h-4 fill-current" />
+                      ) : (
+                        <Mic className="w-4 h-4" />
+                      )}
+                    </button>
+                    <button
                       type="submit"
                       disabled={aiQuickBusy || !aiQuickInput.trim()}
                       aria-label={lang === "hi" ? "सवाल भेजें" : "Send question"}
-                      className="h-10 px-3.5 rounded-xl gm-gold-btn font-bold text-xs inline-flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+                      className="min-w-[44px] h-11 px-3.5 rounded-xl gm-gold-btn font-bold text-xs inline-flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
                     >
                       {aiQuickBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
-                        <Send className="w-3.5 h-3.5" />
+                        <Send className="w-4 h-4" />
                       )}
                     </button>
                   </form>

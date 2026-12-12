@@ -884,6 +884,68 @@ ${
 }`;
 }
 
+export interface GeminiTurnContent {
+  role: "user" | "model";
+  parts: { text: string }[];
+}
+
+export function buildGeminiMultiTurnContents(params: {
+  history?: { role: string; text: string }[];
+  message: string;
+  contextBlock?: string;
+  extraHeader?: string;
+}): GeminiTurnContent[] {
+  const turns: GeminiTurnContent[] = [];
+
+  for (const item of (params.history || []).slice(-12)) {
+    const cleanText = redactSensitive(String(item?.text || "")).trim();
+    if (!cleanText) continue;
+    const role: "user" | "model" =
+      item.role === "assistant" || item.role === "model" ? "model" : "user";
+    const last = turns[turns.length - 1];
+    if (last && last.role === role) {
+      last.parts[0].text = `${last.parts[0].text}\n${cleanText}`;
+    } else {
+      turns.push({ role, parts: [{ text: cleanText }] });
+    }
+  }
+
+  // Gemini expects conversation history to start with a user turn if non-empty
+  while (turns.length > 0 && turns[0].role === "model") {
+    turns.shift();
+  }
+
+  const latestSections = [
+    params.extraHeader ? params.extraHeader.trim() : "",
+    params.contextBlock ? `Guardian Intelligence Context:\n${params.contextBlock}` : "",
+    `Current user message: ${redactSensitive(params.message)}`,
+  ].filter(Boolean);
+
+  const latestText = latestSections.join("\n\n");
+  const last = turns[turns.length - 1];
+  if (last && last.role === "user") {
+    last.parts[0].text = `${last.parts[0].text}\n\n${latestText}`;
+  } else {
+    turns.push({ role: "user", parts: [{ text: latestText }] });
+  }
+
+  return turns;
+}
+
+export function extractGeminiResponseText(response: {
+  text?: string | null;
+  candidates?: { content?: { parts?: { text?: string }[] } }[];
+}): string {
+  const direct = typeof response?.text === "string" ? response.text.trim() : "";
+  if (direct) return direct;
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .join("")
+    .trim();
+}
+
 export async function chatWithGemini(params: {
   history: { role: string; text: string }[];
   message: string;
@@ -895,7 +957,7 @@ export async function chatWithGemini(params: {
   const localNav = detectVoiceNavigationIntent(params.message);
   const vLang = normalizeVoiceLang(params.lang, params.message);
 
-  if (params.provider === "guardian" || !isGeminiConfigured()) {
+  if (params.provider === "guardian") {
     return {
       text: guardianSafetyAdvisorChat({
         message: params.message,
@@ -908,29 +970,33 @@ export async function chatWithGemini(params: {
     };
   }
 
+  if (!isGeminiConfigured()) {
+    throw new GeminiServiceError(
+      "Gemini API key is not configured. Add your key in Approvals & Settings → Gemini AI Configuration, or switch to Guardian Advisor.",
+      503,
+      "GEMINI_KEY_MISSING"
+    );
+  }
+
   try {
     const ai = getAiClient();
     const langLabel = LANGUAGE_INSTRUCTIONS[vLang];
-    const recentHistory = params.history
-      .slice(-10)
-      .map((h) => `${h.role === "user" ? "User" : "Guardian AI"}: ${redactSensitive(h.text)}`)
-      .join("\n");
     const contextBlock = buildGuardianContextBlock(params.guardianContext, params.signals);
+    const contents = buildGeminiMultiTurnContents({
+      history: params.history,
+      message: params.message,
+      contextBlock,
+    });
 
     const response = await generateContentWithModelFallback(ai, getActiveGeminiModel(), {
-      contents: [
-        `Guardian Intelligence Context:\n${contextBlock}`,
-        recentHistory ? `Recent conversation:\n${recentHistory}` : "",
-        `User message: ${redactSensitive(params.message)}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      contents,
       config: {
         systemInstruction: buildUnifiedGuardianSystemPrompt(langLabel, false),
+        temperature: 0.4,
       },
     });
 
-    const text = (response.text || "").trim();
+    const text = extractGeminiResponseText(response);
     if (!text) {
       throw new GeminiServiceError(
         "Gemini returned an empty reply. Please rephrase your question and try again.",
@@ -945,17 +1011,7 @@ export async function chatWithGemini(params: {
       navigateTo: localNav,
     };
   } catch (err) {
-    console.warn("[chatWithGemini] Gemini call failed, falling back to Guardian Safety Advisor:", err);
-    return {
-      text: guardianSafetyAdvisorChat({
-        message: params.message,
-        signals: params.signals,
-        lang: vLang,
-        guardianContext: params.guardianContext,
-      }),
-      providerUsed: "guardian",
-      navigateTo: localNav,
-    };
+    throw mapGeminiError(err);
   }
 }
 
@@ -977,7 +1033,7 @@ export async function voiceAssist(params: {
   const safeTranscript = redactSensitive(params.transcript).slice(0, 800);
   const localNav = detectVoiceNavigationIntent(safeTranscript);
 
-  if (params.provider === "guardian" || !isGeminiConfigured()) {
+  if (params.provider === "guardian") {
     if (localNav) {
       const navText = LOCAL_NAV_CONFIRM[vLang][localNav];
       return {
@@ -1003,26 +1059,30 @@ export async function voiceAssist(params: {
     };
   }
 
+  if (!isGeminiConfigured()) {
+    throw new GeminiServiceError(
+      "Gemini API key is not configured. Add your key in Approvals & Settings → Gemini AI Configuration, or switch to Guardian Advisor.",
+      503,
+      "GEMINI_KEY_MISSING"
+    );
+  }
+
   try {
     const ai = getAiClient();
     const langLabel = LANGUAGE_INSTRUCTIONS[vLang];
-    const recentHistory = (params.history || [])
-      .slice(-10)
-      .map((h) => `${h.role === "user" ? "User" : "Guardian AI"}: ${redactSensitive(h.text)}`)
-      .join("\n");
     const contextBlock = buildGuardianContextBlock(params.guardianContext, params.contextSignals || []);
+    const contents = buildGeminiMultiTurnContents({
+      history: params.history,
+      message: safeTranscript,
+      contextBlock,
+      extraHeader: `Selected voice language: ${vLang} (${langLabel})`,
+    });
 
     const response = await generateContentWithModelFallback(ai, getActiveGeminiModel(), {
-      contents: [
-        `Selected voice language: ${vLang} (${langLabel})`,
-        `Guardian Intelligence Context:\n${contextBlock}`,
-        recentHistory ? `Recent conversation:\n${recentHistory}` : "",
-        `User spoken/typed input: ${safeTranscript}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      contents,
       config: {
         systemInstruction: buildUnifiedGuardianSystemPrompt(langLabel, true),
+        temperature: 0.4,
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
@@ -1036,7 +1096,7 @@ export async function voiceAssist(params: {
       },
     });
 
-    const rawText = (response.text || "").trim();
+    const rawText = extractGeminiResponseText(response);
     if (!rawText) {
       throw new GeminiServiceError(
         "Gemini Voice AI returned an empty reply. Please try speaking or sending again.",
@@ -1084,30 +1144,7 @@ export async function voiceAssist(params: {
       languageCode: vLang,
     };
   } catch (err) {
-    console.warn("[voiceAssist] Gemini voice request failed, falling back to Guardian Safety Advisor:", err);
-    if (localNav) {
-      const navText = LOCAL_NAV_CONFIRM[vLang][localNav];
-      return {
-        reply: navText,
-        spokenReply: navText,
-        navigateTo: localNav,
-        providerUsed: "guardian",
-        languageCode: vLang,
-      };
-    }
-    const text = guardianSafetyAdvisorChat({
-      message: safeTranscript,
-      signals: params.contextSignals || [],
-      lang: vLang,
-      guardianContext: params.guardianContext,
-    });
-    return {
-      reply: text,
-      spokenReply: text,
-      navigateTo: null,
-      providerUsed: "guardian",
-      languageCode: vLang,
-    };
+    throw mapGeminiError(err);
   }
 }
 

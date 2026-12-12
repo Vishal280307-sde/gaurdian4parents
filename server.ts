@@ -3377,20 +3377,12 @@ export function createApp() {
           res.status(400).json({ error: err.message, code: "CREDENTIAL_REJECTED" });
           return;
         }
-        console.warn("[/api/ai/chat] Falling back to Guardian Safety Advisor:", err);
-        const vLang = normalizeVoiceLang(String(req.body?.voiceLang || req.body?.lang || "en"), message);
-        const localNav = detectVoiceNavigationIntent(message);
-        const fallback = {
-          text: guardianSafetyAdvisorChat({
-            message,
-            signals: Array.isArray(req.body?.signals) ? req.body.signals : [],
-            lang: vLang,
-            guardianContext: req.body?.guardianContext,
-          }),
-          providerUsed: "guardian" as const,
-          navigateTo: localNav,
-        };
-        res.json(fallback);
+        const mapped = mapGeminiError(err);
+        res.status(mapped.statusCode || 502).json({
+          error: mapped.message,
+          code: mapped.code,
+          provider: "gemini",
+        });
       }
     })
   );
@@ -3429,24 +3421,11 @@ export function createApp() {
           res.status(400).json({ error: err.message, code: "CREDENTIAL_REJECTED" });
           return;
         }
-        console.warn("[/api/ai/voice] Falling back to Guardian Safety Advisor:", err);
-        const vLang = normalizeVoiceLang(voiceLang, transcript);
-        const localNav = detectVoiceNavigationIntent(transcript);
-        const navText = localNav ? LOCAL_NAV_CONFIRM[vLang][localNav] : "";
-        const fallbackText = localNav
-          ? navText
-          : guardianSafetyAdvisorChat({
-              message: transcript,
-              signals: Array.isArray(req.body?.signals) ? req.body.signals : [],
-              lang: vLang,
-              guardianContext: req.body?.guardianContext,
-            });
-        res.json({
-          reply: fallbackText,
-          spokenReply: fallbackText,
-          navigateTo: localNav,
-          providerUsed: "guardian",
-          languageCode: vLang,
+        const mapped = mapGeminiError(err);
+        res.status(mapped.statusCode || 502).json({
+          error: mapped.message,
+          code: mapped.code,
+          provider: "gemini",
         });
       }
     })
