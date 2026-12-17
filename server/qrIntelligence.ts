@@ -18,14 +18,25 @@ import {
 } from "./suspicionScoring.ts";
 import { recordRiskHistory } from "./riskHistory.ts";
 
+export type QrRecipientVerificationStatus =
+  | "matched_trusted_source"
+  | "reported_suspicious"
+  | "unverified_identity"
+  | "not_applicable";
+
 export interface QrIntelligenceReport {
   id: string;
   qrFormat: "UPI" | "BHARAT_QR" | "WEB_URL" | "TEXT" | "UNKNOWN";
   qrClassification: "payment" | "website" | "plain_text" | "unknown";
   upiId: string | null;
+  upiSyntaxValid: boolean;
   payeeName: string | null;
   merchantCode: string | null;
   transactionNote: string | null;
+  currency: string | null;
+  unexpectedParams: string[];
+  recipientVerificationStatus: QrRecipientVerificationStatus;
+  recipientVerificationNote: string;
   amount: number | null;
   amountState: "preset_fixed" | "editable_open" | "not_applicable";
   securityRiskScore: number;
@@ -74,9 +85,14 @@ export async function runFullQrIntelligencePipeline(params: {
   let qrFormat: QrIntelligenceReport["qrFormat"] = "UNKNOWN";
   let qrClassification: QrIntelligenceReport["qrClassification"] = "unknown";
   let upiId: string | null = null;
+  let upiSyntaxValid = false;
   let payeeName: string | null = null;
   let merchantCode: string | null = null;
   let transactionNote: string | null = null;
+  let currency: string | null = null;
+  const unexpectedParams: string[] = [];
+  let recipientVerificationStatus: QrRecipientVerificationStatus = "not_applicable";
+  let recipientVerificationNote = "Not applicable for non-payment QR codes.";
   let amount: number | null = null;
   let amountState: QrIntelligenceReport["amountState"] = "not_applicable";
   const signals: string[] = [];
@@ -85,25 +101,62 @@ export async function runFullQrIntelligencePipeline(params: {
   let familyIntelFlagged = false;
   let familyIntelTrusted = false;
 
+  const STANDARD_UPI_PARAMS = new Set([
+    "pa", "pn", "mc", "tid", "tr", "tn", "am", "cu", "url", "mode", "orgid", "sign", "mam",
+  ]);
+
   if (/^upi:\/\/pay/i.test(payload)) {
     qrFormat = "UPI";
     qrClassification = "payment";
+    recipientVerificationStatus = "unverified_identity";
+    recipientVerificationNote =
+      "Guardian detected a payment QR containing a UPI address, but the recipient could not be independently verified. Verify through a trusted channel before proceeding.";
     const queryIdx = payload.indexOf("?");
     const search = new URLSearchParams(queryIdx >= 0 ? payload.slice(queryIdx + 1) : "");
     upiId = search.get("pa")?.trim() || null;
     payeeName = search.get("pn")?.trim() || null;
     merchantCode = search.get("mc")?.trim() || null;
     transactionNote = search.get("tn")?.trim() || null;
+    currency = search.get("cu")?.trim().toUpperCase() || "INR";
+
+    for (const key of search.keys()) {
+      if (!STANDARD_UPI_PARAMS.has(key.toLowerCase())) {
+        unexpectedParams.push(key);
+      }
+    }
+    if (unexpectedParams.length > 0) {
+      const msg = `Unexpected UPI URI parameter(s): ${unexpectedParams.join(", ")}`;
+      signals.push(msg);
+      rawSignals.push({
+        code: "SUSPICIOUS_UPI_PAYMENT_PATTERN",
+        evidence: msg,
+        evidenceHi: `असामान्य UPI URI पैरामीटर मिले: ${unexpectedParams.join(", ")}`,
+        evidenceKey: `qr:unexpected-params:${payloadHash}`,
+        verified: true,
+        sourceName: "QR Payload & UPI Structural Parser",
+      });
+    }
+    const embeddedUrl = search.get("url")?.trim();
+    if (embeddedUrl && /^https?:\/\//i.test(embeddedUrl)) {
+      const urlRes = await analyzeUrlIntelligence(embeddedUrl, { userId: params.userId });
+      if (urlRes.riskScore >= 30 || urlRes.looksLikeImpersonation) {
+        signals.push(`UPI QR embeds suspicious external URL (${urlRes.domain})`);
+        rawSignals.push(...(urlRes.rawSignals || []));
+      }
+      extraUrlSources = urlRes.sourceChecks;
+    }
+
     const amStr = search.get("am")?.trim();
     if (amStr && Number.isFinite(Number(amStr)) && Number(amStr) > 0) {
       amount = Number(amStr);
       amountState = "preset_fixed";
-      signals.push(`Pre-filled fixed payment amount of ₹${amount.toLocaleString("en-IN")}`);
+      signals.push(`Pre-filled fixed payment amount of ${currency === "INR" ? "₹" : `${currency} `}${amount.toLocaleString("en-IN")}`);
     } else {
       amountState = "editable_open";
     }
 
-    if (!upiId || !upiId.includes("@")) {
+    upiSyntaxValid = Boolean(upiId && /^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9]{2,}$/.test(upiId));
+    if (!upiId || !upiSyntaxValid) {
       const msg = "Missing or malformed UPI handle (pa parameter)";
       signals.push(msg);
       rawSignals.push({
@@ -131,9 +184,16 @@ export async function runFullQrIntelligencePipeline(params: {
       const intel = (await db
         .prepare("SELECT reputation_label, report_count FROM gsi_threat_intel WHERE user_id = ? AND indicator_hash = ? LIMIT 1")
         .get(params.userId, upiHash)) as { reputation_label: string; report_count: number } | undefined;
-      if (intel?.reputation_label === "trusted") familyIntelTrusted = true;
+      if (intel?.reputation_label === "trusted") {
+        familyIntelTrusted = true;
+        recipientVerificationStatus = "matched_trusted_source";
+        recipientVerificationNote =
+          "UPI handle matches a locally saved trusted recipient in your family protection hub.";
+      }
       if (intel?.reputation_label === "malicious" || (intel && intel.report_count > 0)) {
         familyIntelFlagged = true;
+        recipientVerificationStatus = "reported_suspicious";
+        recipientVerificationNote = `UPI handle has ${Math.max(1, Number(intel.report_count || 1))} prior suspicious report(s) in your family threat intelligence.`;
         const repCnt = Math.max(1, Number(intel.report_count || 1));
         signals.push(`UPI destination flagged in family threat intelligence (${repCnt} report(s))`);
         rawSignals.push({
@@ -153,6 +213,32 @@ export async function runFullQrIntelligencePipeline(params: {
             verified: true,
             sourceName: "Guardian Family Threat Cache",
             reportKeys: Array.from({ length: repCnt }, (_, idx) => `${upiHash}:r:${idx}`),
+          });
+        }
+      }
+
+      // Check for inconsistent prior QR scans (same payee name but different UPI ID, or same UPI ID with different payee name)
+      if (payeeName) {
+        const inconsistentRow = (await db
+          .prepare(
+            `SELECT upi_id, payee_name FROM qr_scan_records
+             WHERE user_id = ? AND ((lower(payee_name) = lower(?) AND lower(upi_id) != lower(?))
+                OR (lower(upi_id) = lower(?) AND payee_name IS NOT NULL AND lower(payee_name) != lower(?)))
+             ORDER BY created_at DESC LIMIT 1`
+          )
+          .get(params.userId, payeeName, upiId, upiId, payeeName)) as
+          | { upi_id: string | null; payee_name: string | null }
+          | undefined;
+        if (inconsistentRow) {
+          const msg = `Destination mismatch: earlier scan for '${inconsistentRow.payee_name || payeeName}' used a different UPI/name (${inconsistentRow.upi_id || "unknown"})`;
+          signals.push(msg);
+          rawSignals.push({
+            code: "UNVERIFIED_IDENTITY_MISMATCH",
+            evidence: msg,
+            evidenceHi: "पिछले स्कैन की तुलना में प्राप्तकर्ता नाम और UPI ID में असंगति मिली",
+            evidenceKey: `qr:inconsistent-dest:${upiId.toLowerCase()}`,
+            verified: true,
+            sourceName: "QR History Consistency Check",
           });
         }
       }
@@ -400,9 +486,14 @@ export async function runFullQrIntelligencePipeline(params: {
     qrFormat,
     qrClassification,
     upiId,
+    upiSyntaxValid,
     payeeName,
     merchantCode,
     transactionNote,
+    currency,
+    unexpectedParams,
+    recipientVerificationStatus,
+    recipientVerificationNote,
     amount,
     amountState,
     securityRiskScore: finalScore,

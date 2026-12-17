@@ -690,6 +690,22 @@ export async function initDb(): Promise<void> {
   if (!existingLinkColNames.has("can_approve_payments")) {
     s.exec("ALTER TABLE guardian_links ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 1;");
   }
+
+  const intelCols = s.prepare("PRAGMA table_info(gsi_threat_intel)").all() as { name: string }[];
+  const existingIntelColNames = new Set(intelCols.map((c) => c.name));
+  const intelAdditions: [string, string][] = [
+    ["source_name", "TEXT"],
+    ["source_credibility", "TEXT"],
+    ["confidence_level", "REAL"],
+    ["verification_status", "TEXT"],
+    ["dispute_status", "TEXT"],
+    ["expires_at", "INTEGER"],
+  ];
+  for (const [col, colType] of intelAdditions) {
+    if (!existingIntelColNames.has(col)) {
+      s.exec(`ALTER TABLE gsi_threat_intel ADD COLUMN ${col} ${colType};`);
+    }
+  }
 }
 
 export async function getSystemSetting(key: string): Promise<string | null> {

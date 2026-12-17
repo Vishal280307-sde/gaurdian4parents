@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import dns from "node:dns";
+import net from "node:net";
+import tls from "node:tls";
 import { db } from "./db.ts";
 import type { SourceCheckEntry } from "./cyberSafetyCheck.ts";
 import {
@@ -10,6 +13,10 @@ import {
 
 export interface LinkIntelligenceResult {
   normalizedUrl: string;
+  finalDestinationHost?: string | null;
+  redirectCount?: number;
+  tlsValid?: boolean | null;
+  domainAgeDays?: number | null;
   domain: string;
   scheme: string;
   riskScore: number;
@@ -22,6 +29,108 @@ export interface LinkIntelligenceResult {
   sourceChecks: SourceCheckEntry[];
   suspicionAssessment: SuspicionAssessment;
   rawSignals?: RawEvidenceSignal[];
+}
+
+const reputationCache = new Map<string, { flagged: boolean; source: string; detail: string; expiresAt: number }>();
+
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.trim().toLowerCase();
+  if (!clean) return true;
+  if (net.isIPv4(clean)) {
+    const [a, b] = clean.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === "::1" || clean === "::" || clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("fe80")) {
+      return true;
+    }
+    if (clean.startsWith("::ffff:")) return isPrivateOrReservedIp(clean.slice(7));
+    return false;
+  }
+  return true;
+}
+
+export async function assertPublicRoutableHost(hostname: string): Promise<void> {
+  const host = hostname.trim().toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    throw new Error(`Blocked internal/reserved host (${host}).`);
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) throw new Error(`Blocked private/reserved IP (${host}).`);
+    return;
+  }
+  const records = await dns.promises.lookup(host, { all: true });
+  if (!records.length) throw new Error(`No DNS records for ${host}.`);
+  for (const r of records) {
+    if (isPrivateOrReservedIp(r.address)) {
+      throw new Error(`DNS resolved to private/reserved IP (${r.address}).`);
+    }
+  }
+}
+
+async function checkGoogleSafeBrowsing(url: string): Promise<{ available: boolean; flagged: boolean; detail: string }> {
+  const apiKey = process.env.GOOGLE_SAFE_BROWSING_API_KEY?.trim();
+  if (!apiKey) {
+    return { available: false, flagged: false, detail: "Google Safe Browsing API key is not configured." };
+  }
+  const cached = reputationCache.get(url);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { available: true, flagged: cached.flagged, detail: cached.detail };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(`https://safebrowsing.googleapis.com/v4/threatMatches:find?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client: { clientId: "guardian-for-parents", clientVersion: "2.0" },
+        threatInfo: {
+          threatTypes: ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE"],
+          platformTypes: ["ANY_PLATFORM"],
+          threatEntryTypes: ["URL"],
+          threatEntries: [{ url }],
+        },
+      }),
+    });
+    if (!res.ok) return { available: false, flagged: false, detail: `Safe Browsing HTTP ${res.status}` };
+    const data = (await res.json()) as { matches?: { threatType?: string }[] };
+    const flagged = Boolean(data.matches && data.matches.length > 0);
+    const detail = flagged
+      ? `Google Safe Browsing matched: ${data.matches!.map((m) => m.threatType).join(", ")}`
+      : "No match in Google Safe Browsing threat list.";
+    reputationCache.set(url, { flagged, source: "Google Safe Browsing", detail, expiresAt: Date.now() + 10 * 60_000 });
+    return { available: true, flagged, detail };
+  } catch {
+    return { available: false, flagged: false, detail: "Google Safe Browsing lookup timed out or failed." };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function inspectTlsSummary(hostname: string, port = 443): Promise<boolean | null> {
+  return new Promise((resolve) => {
+    const socket = tls.connect({ host: hostname, port, servername: hostname, rejectUnauthorized: false, timeout: 3000 }, () => {
+      const ok = Boolean(socket.authorized);
+      socket.destroy();
+      resolve(ok);
+    });
+    socket.on("timeout", () => {
+      socket.destroy();
+      resolve(null);
+    });
+    socket.on("error", () => {
+      socket.destroy();
+      resolve(null);
+    });
+  });
 }
 
 const SHORTENER_HOSTS = new Set([
@@ -197,13 +306,53 @@ export async function analyzeUrlIntelligence(
     });
   }
 
-  if (domain.includes("xn--")) {
-    signals.push("Punycode / lookalike internationalized domain");
+  if (domain.includes("xn--") || /[^\x00-\x7F]/.test(domain)) {
+    signals.push("Punycode / homograph lookalike domain characters detected");
     rawSignals.push({
       code: "SUSPICIOUS_URL_PHISHING",
-      evidence: "Punycode lookalike domain characters detected",
-      evidenceHi: "नकली दिखने वाले प्यूनीकोड डोमेन अक्षर मिले",
+      evidence: "Punycode or non-ASCII homograph lookalike domain characters detected",
+      evidenceHi: "नकली दिखने वाले प्यूनीकोड या गैर-ASCII डोमेन अक्षर मिले",
       evidenceKey: `url:punycode:${domain}`,
+      verified: true,
+      sourceName: "Static URL & Domain Inspector",
+    });
+  }
+
+  if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
+    signals.push(`Unusual network port (:${parsed.port})`);
+    rawSignals.push({
+      code: "SUSPICIOUS_URL_PHISHING",
+      evidence: `URL specifies unusual non-standard port :${parsed.port}`,
+      evidenceHi: `URL में असामान्य पोर्ट :${parsed.port} का उपयोग किया गया है`,
+      evidenceKey: `url:port:${domain}:${parsed.port}`,
+      verified: true,
+      sourceName: "Static URL & Domain Inspector",
+    });
+  }
+
+  const hostParts = domain.split(".").filter(Boolean);
+  if (hostParts.length >= 4 && !isIpLiteral) {
+    signals.push(`Deep subdomain nesting (${domain})`);
+    rawSignals.push({
+      code: "SUSPICIOUS_URL_PHISHING",
+      evidence: `Deep subdomain nesting (${hostParts.length} labels) often used to mimic trusted brands`,
+      evidenceHi: "भ्रामक उप-डोमेन स्तर मिले जिनका उपयोग नकली वेबसाइटों में होता है",
+      evidenceKey: `url:subdomain:${domain}`,
+      verified: true,
+      sourceName: "Static URL & Domain Inspector",
+    });
+  }
+
+  const suspiciousParams = ["redirect", "next", "url", "otp", "pin", "token", "kyc"].filter((k) =>
+    parsed.searchParams.has(k)
+  );
+  if (suspiciousParams.length > 0) {
+    signals.push(`Suspicious query parameter(s): ${suspiciousParams.join(", ")}`);
+    rawSignals.push({
+      code: "DECEPTIVE_PAYMENT_REQUEST",
+      evidence: `Suspicious URL query parameter(s) detected: ${suspiciousParams.join(", ")}`,
+      evidenceHi: `URL में संदिग्ध क्वेरी पैरामीटर मिले: ${suspiciousParams.join(", ")}`,
+      evidenceKey: `url:qparams:${domain}`,
       verified: true,
       sourceName: "Static URL & Domain Inspector",
     });
@@ -317,12 +466,75 @@ export async function analyzeUrlIntelligence(
     }
   }
 
+  // Optional SSRF-safe live probe + Safe Browsing lookup
+  const safeBrowsing = await checkGoogleSafeBrowsing(parsed.toString());
+  if (safeBrowsing.available && safeBrowsing.flagged) {
+    signals.push(safeBrowsing.detail);
+    rawSignals.push({
+      code: "VERIFIED_FRAUD_MATCH",
+      evidence: safeBrowsing.detail,
+      evidenceHi: "Google Safe Browsing द्वारा दुर्भावनापूर्ण URL के रूप में चिह्नित",
+      evidenceKey: `gsb:${domain}`,
+      verified: true,
+      sourceName: "Google Safe Browsing",
+    });
+  }
+
+  let finalDestinationHost: string | null = null;
+  let redirectCount = 0;
+  let tlsValid: boolean | null = null;
+  let probeNote = "Static inspection only — URL was NOT opened, downloaded, or executed.";
+
+  if (options?.allowNetworkProbe) {
+    try {
+      await assertPublicRoutableHost(domain);
+      if (parsed.protocol === "https:") {
+        tlsValid = await inspectTlsSummary(domain, Number(parsed.port) || 443);
+        if (tlsValid === false) {
+          signals.push("SSL/TLS certificate failed validation");
+          rawSignals.push({
+            code: "SUSPICIOUS_URL_PHISHING",
+            evidence: "SSL/TLS certificate chain or hostname validation failed",
+            evidenceHi: "SSL/TLS प्रमाणपत्र सत्यापन विफल रहा",
+            evidenceKey: `url:tls-invalid:${domain}`,
+            verified: true,
+            sourceName: "Isolated TLS Inspector",
+          });
+        }
+      }
+      let current = parsed.toString();
+      for (let hop = 0; hop < 3; hop += 1) {
+        const curParsed = new URL(current);
+        await assertPublicRoutableHost(curParsed.hostname);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          const resp = await fetch(current, { method: "HEAD", redirect: "manual", signal: controller.signal });
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get("location");
+            if (!loc) break;
+            current = new URL(loc, current).toString();
+            redirectCount += 1;
+            continue;
+          }
+          finalDestinationHost = curParsed.hostname.toLowerCase();
+          break;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      probeNote = `Isolated SSRF-safe probe completed (${redirectCount} redirect(s), TLS=${tlsValid === null ? "n/a" : tlsValid}).`;
+    } catch (err) {
+      probeNote = `Isolated probe blocked or unavailable: ${err instanceof Error ? err.message : "network error"}`;
+    }
+  }
+
   const prelimCount = rawSignals.length;
   const sourceChecks: SourceCheckEntry[] = [
     {
       sourceName: "Static URL & Domain Inspector",
       sourceNameHi: "स्थैतिक URL और डोमेन निरीक्षक",
-      informationChecked: "Protocol encryption, punycode, shorteners, disposable TLDs, and bank/gov impersonation",
+      informationChecked: "Protocol encryption, punycode, shorteners, disposable TLDs, ports, and bank/gov impersonation",
       verificationStatus:
         looksLikeImpersonation || isIpLiteral || /\.apk(\?|$)/i.test(parsed.pathname)
           ? "HIGH RISK"
@@ -340,8 +552,8 @@ export async function analyzeUrlIntelligence(
           ? `${domain} पर ${signals.length} फ़िशिंग संकेत मिले`
           : `${domain} की संरचना में कोई स्पष्ट फ़िशिंग संकेत नहीं मिला`,
       lastCheckedAt: checkedAt,
-      limitations: "Static inspection only — URL was NOT opened, downloaded, or executed.",
-      limitationsHi: "केवल स्थैतिक जांच — URL को खोला, डाउनलोड या चलाया नहीं गया है।",
+      limitations: probeNote,
+      limitationsHi: "URL को उपयोगकर्ता के ब्राउज़र में खोला या चलाया नहीं गया है।",
     },
     {
       sourceName: "Guardian Family Threat Cache",
@@ -361,10 +573,16 @@ export async function analyzeUrlIntelligence(
     {
       sourceName: "External Real-Time URL Threat Feed",
       sourceNameHi: "बाहरी रीयल-टाइम URL थ्रेट फ़ीड",
-      informationChecked: "Live third-party Safe Browsing / registrar WHOIS feed",
-      verificationStatus: "SOURCE UNAVAILABLE",
-      result: "Live external domain reputation feed is not connected in this environment",
-      resultHi: "इस वातावरण में लाइव बाहरी डोमेन प्रतिष्ठा फ़ीड कनेक्ट नहीं है",
+      informationChecked: "Google Safe Browsing threat feed",
+      verificationStatus: safeBrowsing.available
+        ? safeBrowsing.flagged
+          ? "HIGH RISK"
+          : "NO KNOWN THREAT DETECTED"
+        : "SOURCE UNAVAILABLE",
+      result: safeBrowsing.detail,
+      resultHi: safeBrowsing.available
+        ? safeBrowsing.detail
+        : "इस वातावरण में लाइव बाहरी डोमेन प्रतिष्ठा फ़ीड कनेक्ट नहीं है",
       lastCheckedAt: checkedAt,
       limitations: "Visit official bank/government portals directly via bookmarks instead of unfamiliar links.",
       limitationsHi: "अनजान लिंक के बजाय अपने बुकमार्क या आधिकारिक ऐप से बैंक/सरकारी पोर्टल खोलें।",
@@ -391,6 +609,10 @@ export async function analyzeUrlIntelligence(
 
   return {
     normalizedUrl: parsed.toString().slice(0, 320),
+    finalDestinationHost,
+    redirectCount,
+    tlsValid,
+    domainAgeDays: null,
     domain,
     scheme: parsed.protocol,
     riskScore: suspicionAssessment.score,

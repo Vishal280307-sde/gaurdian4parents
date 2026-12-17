@@ -46,7 +46,14 @@ interface QrReport {
   qrFormat: string;
   qrClassification: string;
   upiId: string | null;
+  upiSyntaxValid?: boolean;
   payeeName: string | null;
+  merchantCode?: string | null;
+  transactionNote?: string | null;
+  currency?: string | null;
+  unexpectedParams?: string[];
+  recipientVerificationStatus?: string;
+  recipientVerificationNote?: string;
   amount: number | null;
   amountState: string;
   rawPreview?: string;
@@ -824,6 +831,18 @@ export const ScamQrTab: React.FC<ScamQrTabProps> = ({
                   <span className="font-mono text-[#F4F0E6] break-all">
                     {qrReport.upiId || qrReport.rawPreview || "N/A"}
                   </span>
+                  {qrReport.recipientVerificationNote && (
+                    <p className="mt-1.5 text-[11px] text-[#E6C98A] leading-snug">
+                      {qrReport.recipientVerificationNote}
+                    </p>
+                  )}
+                  {(qrReport.merchantCode || qrReport.transactionNote || qrReport.currency) && (
+                    <p className="mt-1 text-[11px] text-[#AEBBC9]">
+                      {qrReport.currency ? `Currency: ${qrReport.currency}` : ""}
+                      {qrReport.merchantCode ? ` · Merchant Code: ${qrReport.merchantCode}` : ""}
+                      {qrReport.transactionNote ? ` · Note: ${qrReport.transactionNote}` : ""}
+                    </p>
+                  )}
                 </div>
               </div>
 

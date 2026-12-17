@@ -62,6 +62,10 @@ import {
   updateInterventionLifecycle,
 } from "./server/interventionEngine.ts";
 import {
+  recordSourceAwareThreatReport,
+  runHybridFraudDetection,
+} from "./server/hybridFraudEngine.ts";
+import {
   applyUserCallDecision,
   cleanupCallWatcherRetention,
   endActiveCallEvent,
@@ -3500,6 +3504,57 @@ export function createApp() {
         : "Internal server error.";
     res.status(status).json({ error: errorMessage });
   });
+
+  app.post(
+    "/api/fraud/hybrid-analyze",
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const user = req.authUser!;
+      if (!checkRateLimit(`hybrid-fraud:${user.id}`, 35, 60_000)) {
+        res.status(429).json({ error: "Too many fraud analysis requests. Please wait a minute." });
+        return;
+      }
+      const text = String(req.body?.text || "").trim().slice(0, 3000);
+      if (!text) {
+        res.status(400).json({ error: "Message or indicator text is required." });
+        return;
+      }
+      const decision = await runHybridFraudDetection({
+        userId: user.id,
+        text,
+        allowNetworkProbe: Boolean(req.body?.allowNetworkProbe),
+      });
+      res.json({ decision });
+    })
+  );
+
+  app.post(
+    "/api/threat-intel/report",
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const user = req.authUser!;
+      if (!checkRateLimit(`threat-rep:${user.id}`, 20, 60_000)) {
+        res.status(429).json({ error: "Too many threat reports. Please wait a minute." });
+        return;
+      }
+      const allowedTypes = new Set(["phone", "url", "domain", "upi", "payment"]);
+      const indicatorType = allowedTypes.has(String(req.body?.indicatorType))
+        ? (String(req.body.indicatorType) as "phone" | "url" | "domain" | "upi" | "payment")
+        : "payment";
+      const indicatorValue = String(req.body?.indicatorValue || "").trim().slice(0, 300);
+      if (!indicatorValue) {
+        res.status(400).json({ error: "Indicator value is required." });
+        return;
+      }
+      const out = await recordSourceAwareThreatReport({
+        userId: user.id,
+        indicatorType,
+        indicatorValue,
+        dispute: Boolean(req.body?.dispute),
+      });
+      res.json(out);
+    })
+  );
 
   // =========================================================================
   // Guardian AI 2.0 — Intelligence Center, 7-Stage Interventions & Family Trust
