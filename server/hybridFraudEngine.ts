@@ -303,7 +303,7 @@ export async function recordSourceAwareThreatReport(params: {
 
   if (params.dispute && existing) {
     await db
-      .prepare("UPDATE gsi_threat_intel SET dispute_status = 'disputed', verification_status = 'under_review', last_seen_at = ? WHERE id = ?")
+      .prepare("UPDATE gsi_threat_intel SET dispute_status = 'disputed', verification_status = 'under_review', updated_at = ? WHERE id = ?")
       .run(now, existing.id);
     await writeAudit(params.userId, `Threat indicator ${params.indicatorType} marked disputed for review`);
     return { ok: true, status: "disputed", reportCount: existing.report_count, confidenceLevel: 0.2 };
@@ -317,25 +317,28 @@ export async function recordSourceAwareThreatReport(params: {
     await db
       .prepare(
         `UPDATE gsi_threat_intel
-         SET report_count = ?, confidence_level = ?, verification_status = ?, reputation_label = ?, last_seen_at = ?, expires_at = ?
+         SET report_count = ?, confidence = ?, confidence_level = ?, verification_status = ?, reputation_label = ?, updated_at = ?, expires_at = ?
          WHERE id = ?`
       )
-      .run(nextCount, confidence, verificationStatus, label, now, expiresAt, existing.id);
+      .run(nextCount, confidence, confidence, verificationStatus, label, now, expiresAt, existing.id);
     await writeAudit(params.userId, `Threat intel updated (${params.indicatorType}, count=${nextCount})`);
     return { ok: true, status: verificationStatus, reportCount: nextCount, confidenceLevel: confidence };
   }
+
+  const maskedDisplay =
+    cleanVal.length > 6 ? `${cleanVal.slice(0, 3)}•••${cleanVal.slice(-3)}` : `${cleanVal.slice(0, 2)}•••`;
 
   // Single unverified report is stored as 'suspicious_unverified' rather than permanently 'malicious'
   const id = generateId("thr");
   await db
     .prepare(
       `INSERT INTO gsi_threat_intel (
-        id, user_id, indicator_type, indicator_hash, reputation_label, report_count,
-        last_seen_at, source_name, source_credibility, confidence_level,
-        verification_status, dispute_status, expires_at
-      ) VALUES (?, ?, ?, ?, 'suspicious_unverified', 1, ?, ?, 'user_submitted', 0.35, 'single_unverified_report', 'none', ?)`
+        id, user_id, indicator_type, indicator_hash, indicator_display, reputation_label,
+        confidence, report_count, false_positive_count, updated_at,
+        source_name, source_credibility, confidence_level, verification_status, dispute_status, expires_at
+      ) VALUES (?, ?, ?, ?, ?, 'suspicious_unverified', 0.35, 1, 0, ?, ?, 'user_submitted', 0.35, 'single_unverified_report', 'none', ?)`
     )
-    .run(id, params.userId, params.indicatorType, hash, now, params.sourceName || "Family User Report", expiresAt);
+    .run(id, params.userId, params.indicatorType, hash, maskedDisplay, now, params.sourceName || "Family User Report", expiresAt);
 
   await writeAudit(params.userId, `Threat intel submitted (${params.indicatorType}, unverified)`);
   return { ok: true, status: "single_unverified_report", reportCount: 1, confidenceLevel: 0.35 };

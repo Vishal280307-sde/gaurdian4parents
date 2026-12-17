@@ -376,7 +376,7 @@ export async function seedInitialDemoUsersIfEmpty(): Promise<void> {
     if (!existingLink) {
       await db
         .prepare(
-          `INSERT INTO guardian_links (id, parent_id, guardian_id, invite_code, status, is_secondary, created_at, verified_at)
+          `INSERT OR IGNORE INTO guardian_links (id, parent_id, guardian_id, invite_code, status, is_secondary, created_at, verified_at)
            VALUES (?, ?, ?, ?, 'active', 0, ?, ?)`
         )
         .run(generateId("lnk"), parentId, guardianId, "DEMO-INVITE-2026", now, now);

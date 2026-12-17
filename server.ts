@@ -3486,25 +3486,6 @@ export function createApp() {
     })
   );
 
-  app.use("/api", (_req, res) => {
-    res.status(404).json({ error: "API endpoint not found." });
-  });
-
-  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const isSyntaxErr = err instanceof SyntaxError;
-    const isDbUnconfigured = err instanceof DbNotConfiguredError;
-    if (process.env.NODE_ENV !== "production" && err instanceof Error) {
-      console.error("[server error]", err.message);
-    }
-    const status = isSyntaxErr ? 400 : isDbUnconfigured ? err.statusCode : 500;
-    const errorMessage = isSyntaxErr
-      ? "Invalid JSON request body."
-      : err instanceof Error
-        ? err.message
-        : "Internal server error.";
-    res.status(status).json({ error: errorMessage });
-  });
-
   app.post(
     "/api/fraud/hybrid-analyze",
     requireAuth,
@@ -3885,15 +3866,25 @@ export function createApp() {
     res.json({ ok: true, canViewAlerts: Boolean(canViewAlerts), canApprovePayments: Boolean(canApprovePayments) });
   });
 
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API endpoint not found." });
+  });
+
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error("[guardian] Unhandled API error:", err instanceof Error ? err.stack || err.message : err);
     if (res.headersSent) return;
-    const status =
-      typeof (err as { statusCode?: unknown })?.statusCode === "number"
-        ? (err as { statusCode: number }).statusCode
-        : 500;
-    const message =
-      err instanceof Error && err.message
+    const isSyntaxErr = err instanceof SyntaxError;
+    const isDbUnconfigured = err instanceof DbNotConfiguredError;
+    const status = isSyntaxErr
+      ? 400
+      : isDbUnconfigured
+        ? err.statusCode
+        : typeof (err as { statusCode?: unknown })?.statusCode === "number"
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+    const message = isSyntaxErr
+      ? "Invalid JSON request body."
+      : err instanceof Error && err.message
         ? err.message
         : "An unexpected server error occurred. Please try again.";
     res.status(status).json({ error: message });
