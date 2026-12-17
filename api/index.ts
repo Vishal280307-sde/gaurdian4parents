@@ -8,10 +8,7 @@ async function getApp() {
     appPromise = (async () => {
       await ensureServerReady();
       return createApp();
-    })().catch((err) => {
-      appPromise = null;
-      throw err;
-    });
+    })();
   }
   return appPromise;
 }
