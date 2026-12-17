@@ -170,8 +170,16 @@ export async function ensureServerReady(): Promise<void> {
   if (!readyPromise) {
     readyPromise = (async () => {
       await initDb();
-      await seedInitialDemoUsersIfEmpty();
-      await seedDefaultBankDirectoryIfEmpty();
+      try {
+        await seedInitialDemoUsersIfEmpty();
+      } catch (seedUserErr) {
+        console.warn("[guardian] Non-fatal demo user seed warning:", seedUserErr instanceof Error ? seedUserErr.message : seedUserErr);
+      }
+      try {
+        await seedDefaultBankDirectoryIfEmpty();
+      } catch (seedBankErr) {
+        console.warn("[guardian] Non-fatal bank directory seed warning:", seedBankErr instanceof Error ? seedBankErr.message : seedBankErr);
+      }
       try {
         await initAiConfig();
       } catch (aiErr) {

@@ -659,52 +659,56 @@ export async function initDb(): Promise<void> {
     );
   `);
 
-  const bankCols = s.prepare("PRAGMA table_info(epp_bank_directory)").all() as { name: string }[];
-  const existingBankColNames = new Set(bankCols.map((c) => c.name));
-  const additions: [string, string][] = [
-    ["fraud_phone", "TEXT"],
-    ["official_website", "TEXT"],
-    ["source_url", "TEXT"],
-    ["last_verified_date", "TEXT"],
-  ];
-  for (const [col, colType] of additions) {
-    if (!existingBankColNames.has(col)) {
-      s.exec(`ALTER TABLE epp_bank_directory ADD COLUMN ${col} ${colType};`);
+  try {
+    const bankCols = s.prepare("PRAGMA table_info(epp_bank_directory)").all() as { name: string }[];
+    const existingBankColNames = new Set(bankCols.map((c) => c.name));
+    const additions: [string, string][] = [
+      ["fraud_phone", "TEXT"],
+      ["official_website", "TEXT"],
+      ["source_url", "TEXT"],
+      ["last_verified_date", "TEXT"],
+    ];
+    for (const [col, colType] of additions) {
+      if (!existingBankColNames.has(col)) {
+        s.exec(`ALTER TABLE epp_bank_directory ADD COLUMN ${col} ${colType};`);
+      }
     }
-  }
 
-  const userCols = s.prepare("PRAGMA table_info(users)").all() as { name: string }[];
-  const existingUserColNames = new Set(userCols.map((c) => c.name));
-  if (!existingUserColNames.has("gender")) {
-    s.exec("ALTER TABLE users ADD COLUMN gender TEXT;");
-  }
-  if (!existingUserColNames.has("profile_picture")) {
-    s.exec("ALTER TABLE users ADD COLUMN profile_picture TEXT;");
-  }
-
-  const linkCols = s.prepare("PRAGMA table_info(guardian_links)").all() as { name: string }[];
-  const existingLinkColNames = new Set(linkCols.map((c) => c.name));
-  if (!existingLinkColNames.has("can_view_alerts")) {
-    s.exec("ALTER TABLE guardian_links ADD COLUMN can_view_alerts INTEGER NOT NULL DEFAULT 1;");
-  }
-  if (!existingLinkColNames.has("can_approve_payments")) {
-    s.exec("ALTER TABLE guardian_links ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 1;");
-  }
-
-  const intelCols = s.prepare("PRAGMA table_info(gsi_threat_intel)").all() as { name: string }[];
-  const existingIntelColNames = new Set(intelCols.map((c) => c.name));
-  const intelAdditions: [string, string][] = [
-    ["source_name", "TEXT"],
-    ["source_credibility", "TEXT"],
-    ["confidence_level", "REAL"],
-    ["verification_status", "TEXT"],
-    ["dispute_status", "TEXT"],
-    ["expires_at", "INTEGER"],
-  ];
-  for (const [col, colType] of intelAdditions) {
-    if (!existingIntelColNames.has(col)) {
-      s.exec(`ALTER TABLE gsi_threat_intel ADD COLUMN ${col} ${colType};`);
+    const userCols = s.prepare("PRAGMA table_info(users)").all() as { name: string }[];
+    const existingUserColNames = new Set(userCols.map((c) => c.name));
+    if (!existingUserColNames.has("gender")) {
+      s.exec("ALTER TABLE users ADD COLUMN gender TEXT;");
     }
+    if (!existingUserColNames.has("profile_picture")) {
+      s.exec("ALTER TABLE users ADD COLUMN profile_picture TEXT;");
+    }
+
+    const linkCols = s.prepare("PRAGMA table_info(guardian_links)").all() as { name: string }[];
+    const existingLinkColNames = new Set(linkCols.map((c) => c.name));
+    if (!existingLinkColNames.has("can_view_alerts")) {
+      s.exec("ALTER TABLE guardian_links ADD COLUMN can_view_alerts INTEGER NOT NULL DEFAULT 1;");
+    }
+    if (!existingLinkColNames.has("can_approve_payments")) {
+      s.exec("ALTER TABLE guardian_links ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 1;");
+    }
+
+    const intelCols = s.prepare("PRAGMA table_info(gsi_threat_intel)").all() as { name: string }[];
+    const existingIntelColNames = new Set(intelCols.map((c) => c.name));
+    const intelAdditions: [string, string][] = [
+      ["source_name", "TEXT"],
+      ["source_credibility", "TEXT"],
+      ["confidence_level", "REAL"],
+      ["verification_status", "TEXT"],
+      ["dispute_status", "TEXT"],
+      ["expires_at", "INTEGER"],
+    ];
+    for (const [col, colType] of intelAdditions) {
+      if (!existingIntelColNames.has(col)) {
+        s.exec(`ALTER TABLE gsi_threat_intel ADD COLUMN ${col} ${colType};`);
+      }
+    }
+  } catch (migErr) {
+    console.warn("[guardian] Non-fatal SQLite migration warning:", migErr instanceof Error ? migErr.message : migErr);
   }
 }
 

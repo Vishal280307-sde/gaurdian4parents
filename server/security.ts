@@ -189,48 +189,52 @@ function parseBearerOrCookie(req: express.Request): string | null {
 }
 
 export async function attachAuth(req: AuthedRequest, _res: express.Response, next: express.NextFunction): Promise<void> {
-  const rawToken = parseBearerOrCookie(req);
-  if (!rawToken) {
-    next();
-    return;
-  }
-  const tokenHash = hashToken(rawToken);
-  const now = Date.now();
-  const row = (await db
-    .prepare(
-      `SELECT s.token_hash, s.expires_at, u.id, u.username, u.name, u.role, u.gender, u.profile_picture
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ?`
-    )
-    .get(tokenHash)) as
-    | {
-        token_hash: string;
-        expires_at: number;
-        id: string;
-        username: string;
-        name: string;
-        role: "parent" | "guardian";
-        gender: UserGender | null;
-        profile_picture: string | null;
-      }
-    | undefined;
+  try {
+    const rawToken = parseBearerOrCookie(req);
+    if (!rawToken) {
+      next();
+      return;
+    }
+    const tokenHash = hashToken(rawToken);
+    const now = Date.now();
+    const row = (await db
+      .prepare(
+        `SELECT s.token_hash, s.expires_at, u.id, u.username, u.name, u.role, u.gender, u.profile_picture
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ?`
+      )
+      .get(tokenHash)) as
+      | {
+          token_hash: string;
+          expires_at: number;
+          id: string;
+          username: string;
+          name: string;
+          role: "parent" | "guardian";
+          gender: UserGender | null;
+          profile_picture: string | null;
+        }
+      | undefined;
 
-  if (!row || row.expires_at < now) {
-    if (row) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
-    next();
-    return;
-  }
+    if (!row || row.expires_at < now) {
+      if (row) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+      next();
+      return;
+    }
 
-  req.sessionTokenHash = row.token_hash;
-  req.authUser = {
-    id: row.id,
-    username: row.username,
-    name: row.name,
-    role: row.role,
-    gender: row.gender || null,
-    profilePicture: row.profile_picture || null,
-  };
+    req.sessionTokenHash = row.token_hash;
+    req.authUser = {
+      id: row.id,
+      username: row.username,
+      name: row.name,
+      role: row.role,
+      gender: row.gender || null,
+      profilePicture: row.profile_picture || null,
+    };
+  } catch (err) {
+    console.warn("[guardian] Non-fatal attachAuth warning:", err instanceof Error ? err.message : err);
+  }
   next();
 }
 
